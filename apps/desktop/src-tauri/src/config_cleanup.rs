@@ -345,6 +345,10 @@ mod tests {
 
     struct Layout {
         _temp: tempfile::TempDir,
+        /// The physical temp directory. macOS reports /var/folders/... as
+        /// /private/var/folders/..., so every fixture path is built from this
+        /// spelling; a symlinked prefix must not leak into the fingerprints.
+        root: PathBuf,
         data: PathBuf,
         old: PathBuf,
         older: PathBuf,
@@ -353,9 +357,10 @@ mod tests {
 
     fn layout() -> Layout {
         let temp = tempfile::tempdir().unwrap();
-        let data = temp.path().join("Strata-data");
+        let temp_root = dunce::canonicalize(temp.path()).unwrap();
+        let data = temp_root.join("Strata-data");
         let [older, old, current] =
-            ["0.1.38", "0.1.42", "0.1.44"].map(|v| temp.path().join(format!("Strata-{v}")));
+            ["0.1.38", "0.1.42", "0.1.44"].map(|v| temp_root.join(format!("Strata-{v}")));
         for root in [&older, &old, &current] {
             install(root);
         }
@@ -373,6 +378,7 @@ mod tests {
             &config(&older, &data, "32768"),
         );
         Layout {
+            root: temp_root,
             data,
             old,
             older,
@@ -401,6 +407,17 @@ mod tests {
     #[test]
     fn lists_only_older_versions_and_marks_identical_copies() {
         let l = layout();
+        // A candidate reported through the platform's symlinked spelling
+        // (/var/... versus /private/var/...) is the same installation. Its
+        // own paths resolve physically while the current copy keeps the
+        // logical spelling, so both forms of the install folder must count.
+        let linked = |root: &Path, name: &str| match dunce::canonicalize(root) {
+            Ok(physical) => match root.strip_prefix(&physical) {
+                Ok(relative) if relative.as_os_str().is_empty() => l.root.join(name),
+                _ => root.join(name),
+            },
+            Err(_) => root.join(name),
+        };
         let candidates = [
             candidate(
                 "current",
@@ -408,10 +425,15 @@ mod tests {
                 &l.current.join("strata-qwen.json"),
                 "0.1.44",
             ),
-            candidate("old", &l.old, &l.old.join("strata-qwen.json"), "0.1.42"),
+            candidate(
+                "old",
+                &linked(&l.old, "Strata-0.1.42"),
+                &l.old.join("strata-qwen.json"),
+                "0.1.42",
+            ),
             candidate(
                 "older",
-                &l.older,
+                &linked(&l.older, "Strata-0.1.38"),
                 &l.older.join("strata-qwen.json"),
                 "0.1.38",
             ),

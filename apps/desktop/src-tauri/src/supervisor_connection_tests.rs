@@ -21,12 +21,15 @@ impl Drop for Fixture {
 impl Fixture {
     async fn new(outside: bool, changed_hash: bool, missing_identity: bool) -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let data = directory.path().join("data");
+        // The verified data root is matched against its physical spelling;
+        // macOS tempdirs resolve from /var/... to /private/var/...
+        let root = dunce::canonicalize(directory.path()).unwrap();
+        let data = root.join("data");
         let packages = data.join("supervisor");
         fs::create_dir_all(&packages).unwrap();
         fs::write(data.join("strata-manager.sqlite3"), b"").unwrap();
         let old = if outside {
-            directory.path().join("external-package")
+            root.join("external-package")
         } else {
             packages.join("previous")
         };
@@ -45,13 +48,10 @@ impl Fixture {
         if missing_identity {
             status.as_object_mut().unwrap().remove("executablePath");
         }
-        let client = SupervisorClient::new(data.clone(), directory.path().into());
+        let client = SupervisorClient::new(data.clone(), root.clone());
         client
             .staged
-            .set((
-                directory.path().join("must-never-execute.exe"),
-                "fixture-new".into(),
-            ))
+            .set((root.join("must-never-execute.exe"), "fixture-new".into()))
             .unwrap();
         let calls = Arc::new(Mutex::new(Vec::new()));
         let recorded = calls.clone();

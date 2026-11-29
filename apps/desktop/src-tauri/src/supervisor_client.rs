@@ -236,39 +236,36 @@ impl SupervisorClient {
         }
     }
     fn previous_executable(&self, status: &Value) -> Result<PathBuf, RpcError> {
+        let reason = match self.verify_previous_executable(status) {
+            Ok(path) => return Ok(path),
+            Err(reason) => reason,
+        };
+        // The supervisor already reported the live background. Only the optional
+        // package upgrade is deferred (and the UI status says why); status and
+        // explicit stop stay available, and nothing is shut down here.
+        if let Ok(mut pending) = self.update_pending.lock() {
+            *pending = Some(reason.clone());
+        }
+        Err(RpcError::new("supervisor_upgrade_deferred", reason))
+    }
+    fn verify_previous_executable(&self, status: &Value) -> Result<PathBuf, String> {
         let path = status
             .get("executablePath")
             .and_then(Value::as_str)
-            .ok_or_else(|| {
-                RpcError::new(
-                    "supervisor_upgrade",
-                    "已有后台缺少版本身份，需先安全退出后台再升级",
-                )
-            })?;
-        let canonical = dunce::canonicalize(path)
-            .map_err(|e| RpcError::new("supervisor_upgrade", e.to_string()))?;
-        let data_root = strata_runtime_core::installation::verified_data_root(&self.data_dir)
-            .map_err(|e| RpcError::new("supervisor_upgrade", e))?;
-        let directory = dunce::canonicalize(data_root.join("supervisor"))
-            .map_err(|e| RpcError::new("supervisor_upgrade", e.to_string()))?;
-        if !supervisor_directory_contains(&canonical, &directory)? {
-            return Err(RpcError::new(
-                "supervisor_upgrade",
-                "已有后台不在本应用的版本目录中，保持运行",
-            ));
+            .ok_or("已有后台缺少版本身份，需先安全退出后台再升级")?;
+        let canonical = dunce::canonicalize(path).map_err(|e| e.to_string())?;
+        let data_root = strata_runtime_core::installation::verified_data_root(&self.data_dir)?;
+        let directory =
+            dunce::canonicalize(data_root.join("supervisor")).map_err(|e| e.to_string())?;
+        if !supervisor_directory_contains(&canonical, &directory).map_err(|e| e.message)? {
+            return Err("已有后台不在本应用的版本目录中，保持运行".into());
         }
         let hash = format!(
             "{:x}",
-            Sha256::digest(
-                std::fs::read(&canonical)
-                    .map_err(|e| RpcError::new("supervisor_upgrade", e.to_string()))?
-            )
+            Sha256::digest(std::fs::read(&canonical).map_err(|e| e.to_string())?)
         );
         if status.get("executableHash").and_then(Value::as_str) != Some(&hash) {
-            return Err(RpcError::new(
-                "supervisor_integrity",
-                "已有后台文件身份变化，保持运行",
-            ));
+            return Err("已有后台文件身份变化，保持运行".into());
         }
         Ok(canonical)
     }
@@ -310,9 +307,7 @@ impl SupervisorClient {
         // Failure to prove ownership only defers this optional package upgrade.
         // It must not block compatible status/stop RPCs, and no shutdown or new
         // process has been requested at this point.
-        let old = self
-            .previous_executable(&previous)
-            .map_err(|error| RpcError::new("supervisor_upgrade_deferred", error.to_string()))?;
+        let old = self.previous_executable(&previous)?;
         // Capture authoritative RPC metadata before the old process exits. A
         // packaged child may see a different physical roaming DB despite using
         // the same logical --data-dir and named pipe, so health alone is not an
@@ -1055,7 +1050,12 @@ mod supervisor_path_tests {
     #[test]
     fn previous_executable_requires_verified_root_and_unchanged_file_identity() {
         let temp = tempfile::tempdir().unwrap();
-        let data = temp.path().join("data");
+        // The verified data root must match its physical spelling: macOS
+        // tempdirs live under /var/folders/..., which resolves to
+        // /private/var/folders/..., and the data root refuses symlinked
+        // ancestors (the same reason a real user profile has none).
+        let temp_root = dunce::canonicalize(temp.path()).unwrap();
+        let data = temp_root.join("data");
         let version = data.join("supervisor/previous");
         std::fs::create_dir_all(&version).unwrap();
         let database = data.join("strata-manager.sqlite3");
@@ -1065,7 +1065,7 @@ mod supervisor_path_tests {
         std::fs::write(&executable, bytes).unwrap();
         let hash = format!("{:x}", Sha256::digest(bytes));
         let status = json!({"executablePath":executable,"executableHash":hash});
-        let client = SupervisorClient::new(data.clone(), temp.path().into());
+        let client = SupervisorClient::new(data.clone(), temp_root.as_path().into());
         assert_eq!(
             client.previous_executable(&status).unwrap(),
             dunce::canonicalize(&executable).unwrap()
@@ -1078,24 +1078,27 @@ mod supervisor_path_tests {
 
         // An identical binary outside the verified version directory is not
         // owned, and changing an owned file still invalidates its reported hash.
-        let outside = temp.path().join("unowned-supervisor.exe");
+        let outside = temp_root.as_path().join("unowned-supervisor.exe");
         std::fs::write(&outside, bytes).unwrap();
         let mut unowned = status.clone();
         unowned["executablePath"] = json!(outside);
+        let error = client.verify_previous_executable(&unowned).unwrap_err();
+        assert_eq!(error, "已有后台不在本应用的版本目录中，保持运行");
+        // The upgrade path defers instead of failing, and reports why via status.
+        let error = client.previous_executable(&unowned).unwrap_err();
+        assert_eq!(error.code, "supervisor_upgrade_deferred");
+        assert_eq!(error.message, "已有后台不在本应用的版本目录中，保持运行");
         assert_eq!(
-            client.previous_executable(&unowned).unwrap_err().code,
-            "supervisor_upgrade"
+            client.update_pending.lock().unwrap().as_deref(),
+            Some("已有后台不在本应用的版本目录中，保持运行")
         );
         std::fs::write(&executable, b"changed package fixture").unwrap();
         assert_eq!(
-            client.previous_executable(&status).unwrap_err().code,
-            "supervisor_integrity"
+            client.verify_previous_executable(&status).unwrap_err(),
+            "已有后台文件身份变化，保持运行"
         );
         std::fs::remove_file(&database).unwrap();
-        assert_eq!(
-            client.previous_executable(&status).unwrap_err().code,
-            "supervisor_upgrade"
-        );
+        assert!(client.verify_previous_executable(&status).is_err());
         assert!(!database.exists());
     }
 }

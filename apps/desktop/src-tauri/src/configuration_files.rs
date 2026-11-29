@@ -490,10 +490,14 @@ mod tests {
     #[test]
     fn archive_records_original_paths_in_the_manifest_and_refuses_a_corrupt_one() {
         let temp = tempfile::tempdir().unwrap();
-        let data = temp.path().join("app-data");
-        let first = fixture(temp.path());
+        // The manifest records the registered spelling. macOS resolves
+        // /var/folders/... to /private/var/folders/..., so build the fixtures
+        // from the physical directory instead of the symlinked one.
+        let temp = dunce::canonicalize(temp.path()).unwrap();
+        let data = temp.join("app-data");
+        let first = fixture(&temp);
         let archived = archive(&first, &data).unwrap();
-        let second_dir = temp.path().join("other");
+        let second_dir = temp.join("other");
         fs::create_dir_all(&second_dir).unwrap();
         let second = fixture(&second_dir);
         archive(&second, &data).unwrap();
@@ -515,7 +519,7 @@ mod tests {
         assert_eq!(entries[1]["originalPath"], second.config_path);
 
         fs::write(data.join("config-trash/manifest.json"), b"not json").unwrap();
-        let third = fixture(temp.path());
+        let third = fixture(&temp);
         assert!(archive(&third, &data).is_err());
         assert!(
             Path::new(&third.config_path).is_file(),
