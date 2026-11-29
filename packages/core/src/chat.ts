@@ -288,6 +288,34 @@ export class SSEParser {
   }
 }
 
+function decodeMcpToolEvent(raw: unknown): StreamToolEvent {
+  const t = asObject(raw), event = t.event;
+  return {
+    name: typeof t.name === 'string' ? t.name : 'MCP',
+    status: event === 'call' ? 'running' : event === 'result' ? t.skipped ? 'skipped' : t.ok ? 'done' : 'error' : String(event ?? 'unknown'),
+    ...(typeof t.id === 'string' ? { id: t.id } : {}),
+    ...(typeof t.server === 'string' ? { server: t.server } : {}),
+    ...(typeof t.tool === 'string' ? { tool: t.tool } : {}),
+    ...(typeof t.round === 'number' ? { round: t.round } : {}),
+    ...(t.arguments !== undefined ? { arguments: t.arguments } : {}),
+    ...(typeof t.text === 'string' ? { result: t.text, content: t.text } : {}),
+    ...(typeof t.ok === 'boolean' ? { ok: t.ok } : {}),
+    ...(typeof t.skipped === 'boolean' ? { skipped: t.skipped } : {}),
+    raw: t,
+  };
+}
+
+function decodeToolCallEvent(rawTool: unknown): StreamToolEvent {
+  const t = asObject(rawTool), fn = asObject(t.function);
+  return {
+    name: typeof fn.name === 'string' ? fn.name : '',
+    status: 'writing',
+    ...(typeof t.id === 'string' ? { id: t.id } : {}),
+    ...(typeof fn.arguments === 'string' ? { content: fn.arguments } : {}),
+    raw: t,
+  };
+}
+
 export function decodeChatChunk(data: string): ChatDelta[] {
   if (data.trim() === '[DONE]') return [{ done: true }];
   let value: unknown;
@@ -298,24 +326,41 @@ export function decodeChatChunk(data: string): ChatDelta[] {
   if (typeof chunk.id === 'string' || typeof chunk.request_id === 'string') output.push({ ...(typeof chunk.id === 'string' ? { responseId: chunk.id } : {}), ...(typeof chunk.request_id === 'string' ? { serviceRequestId: chunk.request_id } : {}) });
   if (chunk.usage) output.push({ usage: asObject(chunk.usage) });
   if (chunk.timings) output.push({ timings: asObject(chunk.timings) });
-  if (chunk.strata_mcp) {
-    const t = asObject(chunk.strata_mcp), event = t.event;
-    output.push({ tool: {
-      name: typeof t.name === 'string' ? t.name : 'MCP', status: event === 'call' ? 'running' : event === 'result' ? t.skipped ? 'skipped' : t.ok ? 'done' : 'error' : String(event ?? 'unknown'),
-      ...(typeof t.id === 'string' ? { id: t.id } : {}), ...(typeof t.server === 'string' ? { server: t.server } : {}), ...(typeof t.tool === 'string' ? { tool: t.tool } : {}),
-      ...(typeof t.round === 'number' ? { round: t.round } : {}), ...(t.arguments !== undefined ? { arguments: t.arguments } : {}),
-      ...(typeof t.text === 'string' ? { result: t.text, content: t.text } : {}), ...(typeof t.ok === 'boolean' ? { ok: t.ok } : {}), ...(typeof t.skipped === 'boolean' ? { skipped: t.skipped } : {}), raw: t,
-    } });
-  }
+  if (chunk.strata_mcp) output.push({ tool: decodeMcpToolEvent(chunk.strata_mcp) });
   const choice = asObject(Array.isArray(chunk.choices) ? chunk.choices[0] : undefined), delta = asObject(choice.delta);
   if (typeof choice.finish_reason === 'string') output.push({ finishReason: choice.finish_reason });
   const content = typeof delta.content === 'string' ? delta.content : undefined;
   const reasoning = typeof delta.reasoning_content === 'string' ? delta.reasoning_content : undefined;
   if (content !== undefined || reasoning !== undefined) output.push({ content, reasoning });
   // Generic tool-call deltas are also surfaced, without pretending MCP executed them.
-  if (Array.isArray(delta.tool_calls)) for (const rawTool of delta.tool_calls) {
-    const t = asObject(rawTool), fn = asObject(t.function);
-    output.push({ tool: { name: typeof fn.name === 'string' ? fn.name : '', status: 'writing', ...(typeof t.id === 'string' ? { id: t.id } : {}), ...(typeof fn.arguments === 'string' ? { content: fn.arguments } : {}), raw: t } });
+  if (Array.isArray(delta.tool_calls)) for (const rawTool of delta.tool_calls) output.push({ tool: decodeToolCallEvent(rawTool) });
+  return output;
+}
+
+/** Decode a non-streaming /v1/chat/completions JSON body into the same ChatDelta sequence as SSE. */
+export function decodeChatCompletion(value: unknown): ChatDelta[] {
+  const completion = asObject(value);
+  if (completion.error) throw new StrataError('STREAM_ERROR', typeof asObject(completion.error).message === 'string' ? String(asObject(completion.error).message) : String(completion.error));
+  const output: ChatDelta[] = [];
+  if (typeof completion.id === 'string' || typeof completion.request_id === 'string') {
+    output.push({ ...(typeof completion.id === 'string' ? { responseId: completion.id } : {}), ...(typeof completion.request_id === 'string' ? { serviceRequestId: completion.request_id } : {}) });
   }
+  const choice = asObject(Array.isArray(completion.choices) ? completion.choices[0] : undefined);
+  const message = asObject(choice.message);
+  if (typeof message.reasoning_content === 'string' && message.reasoning_content) output.push({ reasoning: message.reasoning_content });
+  if (typeof message.content === 'string' && message.content) output.push({ content: message.content });
+  if (Array.isArray(completion.strata_mcp)) {
+    for (const rawEvent of completion.strata_mcp) output.push({ tool: decodeMcpToolEvent(rawEvent) });
+  } else if (completion.strata_mcp) {
+    output.push({ tool: decodeMcpToolEvent(completion.strata_mcp) });
+  }
+  // Surface non-streaming OpenAI tool_calls with the same StreamToolEvent shape as SSE chunks.
+  if (Array.isArray(message.tool_calls)) {
+    for (const rawTool of message.tool_calls) output.push({ tool: decodeToolCallEvent(rawTool) });
+  }
+  if (completion.usage && typeof completion.usage === 'object' && !Array.isArray(completion.usage)) output.push({ usage: asObject(completion.usage) });
+  if (completion.timings && typeof completion.timings === 'object' && !Array.isArray(completion.timings)) output.push({ timings: asObject(completion.timings) });
+  if (typeof choice.finish_reason === 'string') output.push({ finishReason: choice.finish_reason });
+  output.push({ done: true });
   return output;
 }
