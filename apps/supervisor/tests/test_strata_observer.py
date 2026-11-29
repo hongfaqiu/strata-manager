@@ -592,10 +592,7 @@ class ObserverHttp(unittest.TestCase):
             self.assertGreaterEqual(first["load_elapsed_s"], 0)
             self.assertIsNone(first["tok_s"])
             threads[1].start()
-            deadline = time.monotonic() + 3
-            while self.journal.db.execute("SELECT COUNT(*) FROM active_requests WHERE service_id='fixture'").fetchone()[0] < 2:
-                self.assertLess(time.monotonic(), deadline)
-                time.sleep(0.005)
+            self.assertEqual(self.wait_active_requests(2), 2)
             second = metrics()
             self.assertEqual(second["state"], "loading")
             self.assertGreaterEqual(second["load_elapsed_s"], first["load_elapsed_s"])
@@ -665,9 +662,7 @@ class ObserverHttp(unittest.TestCase):
         box={}
         thread=threading.Thread(target=lambda:box.update(result=self.post("/v1/chat/completions",{"messages":[{"role":"user","content":"hi"}],"max_tokens":100})))
         thread.start()
-        deadline=time.monotonic()+5
-        while not self.journal.db.execute("SELECT COUNT(*) FROM active_requests WHERE service_id='fixture'").fetchone()[0]:
-            self.assertLess(time.monotonic(),deadline);time.sleep(0.005)
+        self.wait_active_requests(1)
         db=sqlite3.connect(self.journal.path)
         db.execute("BEGIN IMMEDIATE")
         gate=Path(self.temp.name)/"fixture.maintenance"
@@ -679,8 +674,9 @@ class ObserverHttp(unittest.TestCase):
             thread.join(timeout=5)
             self.assertFalse(thread.is_alive())
             self.assertEqual(box["result"][0],200)
-            deadline=time.monotonic()+2
-            while self.journal.db.execute("SELECT COUNT(*) FROM active_requests WHERE service_id='fixture'").fetchone()[0] and time.monotonic()<deadline:
+            deadline=time.monotonic()+self.ACTIVITY_TIMEOUT
+            while self.journal.db.execute("SELECT COUNT(*) FROM active_requests WHERE service_id='fixture'").fetchone()[0]:
+                self.assertLess(time.monotonic(),deadline)
                 time.sleep(0.01)
             self.assertEqual(self.journal.db.execute("SELECT COUNT(*) FROM active_requests WHERE service_id='fixture'").fetchone()[0],0)
             self.assertEqual(len(self.events("run_end")),1)
@@ -710,14 +706,41 @@ class ObserverHttp(unittest.TestCase):
         return self.journal.db.execute("SELECT session_id,revision,last_activity_ms "
                                        "FROM service_activity WHERE service_id='fixture'").fetchone()
 
-    def wait_released_activity(self, minimum_revision):
-        deadline=time.monotonic()+3
+    # Handlers commit after the HTTP body is flushed, so observers poll the
+    # journal instead of sleeping a fixed amount. The windows workspace check
+    # once asserted 94 != 95 because a revision landed after one 3 s wait.
+    ACTIVITY_TIMEOUT = 15
+
+    def wait_released_activity(self, minimum_revision, deadline=None):
+        if deadline is None:
+            deadline=time.monotonic()+self.ACTIVITY_TIMEOUT
         while True:
             row=self.activity()
             active=self.journal.db.execute("SELECT COUNT(*) FROM active_requests "
                                            "WHERE service_id='fixture'").fetchone()[0]
             if active == 0 and row[1] >= minimum_revision:
                 return row
+            self.assertLess(time.monotonic(),deadline)
+            time.sleep(0.005)
+
+    def wait_activity_revision(self, minimum_revision, deadline=None):
+        if deadline is None:
+            deadline=time.monotonic()+self.ACTIVITY_TIMEOUT
+        while True:
+            row=self.activity()
+            if row[1] >= minimum_revision:
+                return row
+            self.assertLess(time.monotonic(),deadline)
+            time.sleep(0.005)
+
+    def wait_active_requests(self, count=1, deadline=None):
+        if deadline is None:
+            deadline=time.monotonic()+self.ACTIVITY_TIMEOUT
+        while True:
+            active=self.journal.db.execute("SELECT COUNT(*) FROM active_requests "
+                                           "WHERE service_id='fixture'").fetchone()[0]
+            if active >= count:
+                return active
             self.assertLess(time.monotonic(),deadline)
             time.sleep(0.005)
 
@@ -755,15 +778,17 @@ class ObserverHttp(unittest.TestCase):
         thread.start()
         gate=Path(self.temp.name)/"fixture.maintenance"
         try:
-            deadline=time.monotonic()+3
-            while not self.journal.db.execute("SELECT COUNT(*) FROM active_requests "
-                                             "WHERE service_id='fixture'").fetchone()[0]:
-                self.assertLess(time.monotonic(),deadline);time.sleep(0.005)
-            self.assertEqual(self.activity()[1],before[1]+1)
+            # Admission inserts the active_requests row and touches the activity
+            # revision under one transaction, but the handler thread may commit
+            # after this thread wakes up: poll for both instead of asserting
+            # immediately after the first row is visible.
+            self.wait_active_requests(1)
+            self.assertEqual(self.wait_activity_revision(before[1]+1)[1],before[1]+1)
             db=sqlite3.connect(self.journal.path)
             db.execute("BEGIN IMMEDIATE")
             gate.write_text(json.dumps({"mode":"drain","token":"isolated-"+"x"*32}))
             db.commit();db.close()
+            # A gate rejection is not activity: the revision must still be one.
             self.assertEqual(self.post("/load",{})[0],503)
             self.assertEqual(self.activity()[1],before[1]+1)
             thread.join(timeout=5)
