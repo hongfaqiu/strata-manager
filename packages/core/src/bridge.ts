@@ -1,6 +1,6 @@
 import type { AppSettings, BadShard, BadShardRemoval, BackgroundPolicy, EnvironmentInfo, JsonObject, LocalCandidate, LogEntry, ProcessStatus, ServiceProfile, SetupDiskPreflight, SetupHandoff, StartupStatus, StreamEvent, SupervisorStatus, TaskStatus } from './types';
 import { normalizeError, StrataError } from './errors';
-import { decodeChatChunk, SSEParser, type ChatDelta, type StreamToolEvent } from './chat';
+import { decodeChatChunk, decodeChatCompletion, SSEParser, type ChatDelta, type StreamToolEvent } from './chat';
 import type { OfficialSetupOptions, ModelInspectRequest } from './official-setup';
 import type { ChatRuntimeEvidence } from './chat';
 import { validateResourceAssessmentRequest, resourceRequestFromConfiguration, type ResourceAssessmentRequest, type SetupResourceAssessment } from './resource-assessment';
@@ -79,7 +79,7 @@ export async function getSystemLanguage(): Promise<SystemLanguage> {
   return { locales: typeof navigator === 'undefined' ? [] : [...navigator.languages] };
 }
 
-async function serverRpc<T>(command: string, args?: Record<string, unknown>): Promise<T> {
+async function serverRpc<T>(command: string, args?: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
   const boot = serverBootstrap();
   if (!boot) throw new StrataError('DESKTOP_REQUIRED', '此操作需要 Strata Manager 桌面应用或无头服务');
   const token = getServerToken();
@@ -94,6 +94,7 @@ async function serverRpc<T>(command: string, args?: Record<string, unknown>): Pr
         Authorization: `Bearer ${token}`,
       },
       body: JSON.stringify({ method: command, params: args ?? {} }),
+      ...(signal ? { signal } : {}),
     });
   } catch (error) {
     throw normalizeError(error);
@@ -240,22 +241,24 @@ export async function streamChat(profile: ServiceProfile, body: JsonObject, onDe
   if (signal?.aborted) throw new StrataError('CANCELLED', '请求已取消');
   let completed = false, contentLength = 0;
   const tools = new Map<string, StreamToolEvent>();
+  const emitDelta = (delta: ChatDelta) => {
+    if (completed) return;
+    if (delta.tool?.id) {
+      const previous = tools.get(delta.tool.id);
+      // Result events omit name/round, so merge with the call without overwriting those fields.
+      const tool = { ...previous, ...delta.tool, name: delta.tool.name === 'MCP' && previous ? previous.name : delta.tool.name, at: previous?.at ?? contentLength };
+      tools.set(delta.tool.id, tool);
+      delta.tool = tool;
+    }
+    contentLength += delta.content?.length ?? 0;
+    if (delta.done) completed = true;
+    onDelta(delta);
+  };
   const parser = new SSEParser(data => {
     if (completed) return;
-    for (const delta of decodeChatChunk(data)) {
-      if (delta.tool?.id) {
-        const previous = tools.get(delta.tool.id);
-        // Result events omit name/round, so merge with the call without overwriting those fields.
-        const tool = { ...previous, ...delta.tool, name: delta.tool.name === 'MCP' && previous ? previous.name : delta.tool.name, at: previous?.at ?? contentLength };
-        tools.set(delta.tool.id, tool);
-        delta.tool = tool;
-      }
-      contentLength += delta.content?.length ?? 0;
-      if (delta.done) completed = true;
-      onDelta(delta);
-    }
+    for (const delta of decodeChatChunk(data)) emitDelta(delta);
   });
-  if (isDesktop()) {
+  if (isTauri()) {
     const { Channel } = await import('@tauri-apps/api/core');
     const requestId = crypto.randomUUID();
     const channel = new Channel<StreamEvent>();
@@ -279,21 +282,14 @@ export async function streamChat(profile: ServiceProfile, body: JsonObject, onDe
     } finally { signal?.removeEventListener('abort', cancel); }
   } else if (isServerMode()) {
     if (signal?.aborted) throw new StrataError('CANCELLED', '请求已取消');
-    const completion = await native<JsonObject>('strata_request', {
+    const completion = await serverRpc<JsonObject>('strata_request', {
       profile: normalizedProfile(profile),
       path: '/v1/chat/completions',
       method: 'POST',
       body: { ...body, stream: false },
-    });
-    const choice = Array.isArray((completion as { choices?: unknown }).choices)
-      ? (completion as { choices: Array<{ message?: { content?: string; reasoning_content?: string } }> }).choices[0]
-      : undefined;
-    const content = choice?.message?.content ?? '';
-    const reasoning = choice?.message?.reasoning_content ?? '';
-    if (reasoning) onDelta({ reasoning });
-    if (content) onDelta({ content });
-    onDelta({ done: true });
-    completed = true;
+    }, signal);
+    if (signal?.aborted) throw new StrataError('CANCELLED', '请求已取消');
+    for (const delta of decodeChatCompletion(completion)) emitDelta(delta);
   } else {
     const response = await browserFetch(profile, '/v1/chat/completions', 'POST', body, signal);
     if (!response.ok) await responseJSON(response);
