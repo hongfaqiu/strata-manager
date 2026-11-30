@@ -15,6 +15,7 @@ export const SUPPORTED_QUANTS = [
   'Q2_0', 'IQ2_XS', 'IQ3_XXS', 'IQ3_S', 'IQ1_M',
   'UD-IQ1_M', 'UD-Q2_0', 'UD-IQ2_XS', 'UD-Q2_K_XL', 'UD-IQ3_XXS', 'UD-Q3_K_XL', 'UD-IQ4_XS-v31',
   'UD-IQ4_XS', 'UD-Q4_K_XL', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'Q8_0',
+  'TQ1_0', 'TQ2_0',
 ] as const;
 /** local_model.rs setup_supports: (family, quant) pairs the official installer accepts. */
 export const SETUP_FAMILY_QUANTS: Record<string, readonly string[]> = {
@@ -26,6 +27,7 @@ export const SETUP_FAMILY_QUANTS: Record<string, readonly string[]> = {
     'UD-IQ4_XS', 'UD-Q4_K_XL', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'Q8_0',
   ],
   qwen36: ['UD-Q4_K_XL', 'UD-Q6_K_XL', 'Q8_0'],
+  gyro: ['TQ1_0', 'TQ2_0'],
   // Ready-made NVFP4 packs (NVFP4_REPOS file lists, not GGUF shards): installed only from the official catalog.
   nvfp4: ['NVFP4', 'NVFP4-NVIDIA', 'NVFP4-QAD'],
 };

@@ -299,6 +299,24 @@ pub(crate) fn model_spec(
             arena,
         ));
     }
+    // Gyro (agentionai, setup.py FAMILIES["gyro"] / GYRO_FILES): single GGUF per size.
+    if family == "gyro" {
+        let (file, download, arena) = match quant {
+            "TQ1_0" => (
+                "Qwen3.8-Flash-Next-Gyro-S-TQ1_0.gguf",
+                58_487_015_808_u64,
+                25.8,
+            ),
+            "TQ2_0" => ("Qwen3.8-Flash-Next-Gyro-M-TQ2_0.gguf", 91_965_774_272, 32.1),
+            _ => return Err("模型/量化组合不被已核对的官方安装器支持".into()),
+        };
+        return Ok((
+            format!("gyro-{quant}"),
+            vec![file.to_owned()],
+            download,
+            arena,
+        ));
+    }
     let (tag, prefix, count, suffix) = match family {
         "qwen" => ("", "Qwen3.8-Flash-Next-GSQ-RCO", 2, 2),
         "swift" => ("swift-", "Swift-Qwen3.8-Flash-Next-GSQ-RCO", 2, 2),
@@ -1231,6 +1249,27 @@ mod tests {
         assert_eq!(download, 22_853_663_008);
         assert_eq!(arena, 22.9);
         assert!(model_spec("qwen36", "IQ3_S").is_err());
+    }
+
+    #[test]
+    fn gyro_uses_single_gguf_and_verified_sizes() {
+        let (tag, names, download, arena) = model_spec("gyro", "TQ1_0").unwrap();
+        assert_eq!(tag, "gyro-TQ1_0");
+        assert_eq!(
+            names,
+            vec!["Qwen3.8-Flash-Next-Gyro-S-TQ1_0.gguf".to_string()]
+        );
+        assert_eq!(download, 58_487_015_808);
+        assert!((arena - 25.8).abs() < 1e-9);
+        let (tag, names, download, arena) = model_spec("gyro", "TQ2_0").unwrap();
+        assert_eq!(tag, "gyro-TQ2_0");
+        assert_eq!(
+            names,
+            vec!["Qwen3.8-Flash-Next-Gyro-M-TQ2_0.gguf".to_string()]
+        );
+        assert_eq!(download, 91_965_774_272);
+        assert!((arena - 32.1).abs() < 1e-9);
+        assert!(model_spec("gyro", "IQ3_S").is_err());
     }
 
     #[test]
