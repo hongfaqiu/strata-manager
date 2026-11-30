@@ -22,7 +22,7 @@ use std::{
 
 /// setup.py MODELS: the quantizations Strata runs. Any other quant in a GGUF name is refused upstream
 /// (`gguf_unsupported`, #444): the engine has no kernels for it.
-pub const SUPPORTED_QUANTS: [&str; 17] = [
+pub const SUPPORTED_QUANTS: [&str; 19] = [
     "Q2_0",
     "IQ2_XS",
     "IQ3_XXS",
@@ -40,6 +40,8 @@ pub const SUPPORTED_QUANTS: [&str; 17] = [
     "UD-Q5_K_XL",
     "UD-Q6_K_XL",
     "Q8_0",
+    "TQ1_0",
+    "TQ2_0",
 ];
 
 /// (family, quant) pairs the verified official installer accepts; shared with `run_setup`.
@@ -65,6 +67,8 @@ pub fn setup_supports(family: &str, quant: &str) -> bool {
         .contains(&quant),
         // setup.py OWN_PATH_FAMILIES qwen36; MIN_ENGINE (0,1,45)
         "qwen36" => ["UD-Q4_K_XL", "UD-Q6_K_XL", "Q8_0"].contains(&quant),
+        // setup.py FAMILIES gyro (agentionai): Gyro-S (TQ1_0), Gyro-M (TQ2_0); GYRO_ENGINE (0,1,45,1).
+        "gyro" => ["TQ1_0", "TQ2_0"].contains(&quant),
         // setup.py MULTI_FILE_FAMILIES deepseek41 (Strata 0.2.5+): the official IST-DAS sets, and from 0.2.9 Unsloth's
         // UD-IQ1_S / UD-IQ1_M; Unsloth's 508 GB UD-Q8_K_XL is a multi-GPU set the Manager does not offer.
         "deepseek41" => crate::disk::DSV41_SETS.iter().any(|set| set.model == quant),
@@ -74,8 +78,8 @@ pub fn setup_supports(family: &str, quant: &str) -> bool {
     }
 }
 
-const FAMILIES: [&str; 5] = ["qwen", "swift", "coder", "unsloth", "qwen36"];
-const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，以及 Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA；上游 setup.py #444）";
+const FAMILIES: [&str; 6] = ["qwen", "swift", "coder", "unsloth", "qwen36", "gyro"];
+const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，以及 Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA；上游 setup.py #444）";
 const MAX_ENTRIES: usize = 4096;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -187,7 +191,10 @@ fn is_quant_token(token: &str) -> bool {
     if ["BF16", "F16", "F32"].contains(&upper.as_str()) {
         return true;
     }
-    let rest = upper.strip_prefix('I').unwrap_or(&upper);
+    let rest = upper
+        .strip_prefix('I')
+        .or_else(|| upper.strip_prefix('T'))
+        .unwrap_or(&upper);
     let Some(rest) = rest.strip_prefix('Q') else {
         return false;
     };
@@ -250,7 +257,9 @@ fn official_choice(first: &str) -> Option<(String, String)> {
 /// guessed into a Qwen3.8 family just because its quantization is one Strata runs.
 pub(crate) fn inferred_family(stem: &str, quant: &str) -> Option<&'static str> {
     let lower = stem.to_ascii_lowercase();
-    let family = if lower.contains("qwen3.6") {
+    let family = if matches!(quant, "TQ1_0" | "TQ2_0") {
+        "gyro"
+    } else if lower.contains("qwen3.6") {
         "qwen36"
     } else if lower.contains("swift") {
         "swift"
@@ -265,6 +274,9 @@ pub(crate) fn inferred_family(stem: &str, quant: &str) -> Option<&'static str> {
         return None;
     }
     if matches!(family, "qwen" | "swift" | "coder") && !lower.contains("gsq-rco") {
+        return None;
+    }
+    if family == "gyro" && !lower.contains("-gyro") {
         return None;
     }
     if family == "qwen36" && !lower.contains("35b-a3b") {
@@ -1310,6 +1322,19 @@ mod tests {
             Some("IQ3_XXS")
         );
         assert_eq!(quant_of("model-Q4_K_M").as_deref(), Some("Q4_K_M"));
+        assert_eq!(
+            quant_of("Qwen3.8-Flash-Next-Gyro-M-TQ2_0").as_deref(),
+            Some("TQ2_0")
+        );
+        assert_eq!(
+            quant_of("Qwen3.8-Flash-Next-Gyro-S-TQ1_0").as_deref(),
+            Some("TQ1_0")
+        );
+        assert_eq!(
+            quant_of("Qwen3.8-Flash-Next-Gyro-M-abliterated-TQ2_0").as_deref(),
+            Some("TQ2_0")
+        );
+        assert_eq!(quant_of("model-TQ2_K").as_deref(), Some("TQ2_K"));
         assert_eq!(quant_of("Qwen3.8-Flash-Next-BF16").as_deref(), Some("BF16"));
         assert_eq!(quant_of("readme"), None);
         assert_eq!(
@@ -1848,6 +1873,13 @@ mod tests {
             ("qwen3.8-flash-next-UD-Q4_K_XL", "UD-Q4_K_XL", "unsloth"),
             ("Qwen3.8-Flash-Next-Q8_0-backup", "Q8_0", "unsloth"),
             ("Qwen3.6-35B-A3B-UD-Q6_K_XL", "UD-Q6_K_XL", "qwen36"),
+            ("Qwen3.8-Flash-Next-Gyro-M-TQ2_0", "TQ2_0", "gyro"),
+            (
+                "Qwen3.8-Flash-Next-Gyro-M-abliterated-TQ2_0",
+                "TQ2_0",
+                "gyro",
+            ),
+            ("Qwen3.8-Flash-Next-Gyro-S-TQ1_0", "TQ1_0", "gyro"),
         ] {
             assert_eq!(inferred_family(stem, quant), Some(family), "{stem}");
         }
@@ -1860,6 +1892,8 @@ mod tests {
             ("my-qwen-IQ3_XXS", "IQ3_XXS"),
             ("Qwen3.8-Flash-Next-IQ3_S", "IQ3_S"),
             ("Qwen3.6-27B-UD-Q4_K_XL", "UD-Q4_K_XL"),
+            ("Qwen3.8-Flash-Next-TQ2_0", "TQ2_0"),
+            ("Other-Model-Gyro-M-TQ2_0", "TQ2_0"),
         ] {
             assert_eq!(inferred_family(stem, quant), None, "{stem}");
         }
@@ -2117,5 +2151,59 @@ mod tests {
         let group = &scan_at(&loose).unwrap().groups[0];
         assert!(!group.installable);
         assert!(group.problems.iter().any(|p| p.contains("models/")));
+    }
+
+    #[test]
+    fn gyro_official_and_abliterated_tq_ggufs_are_recognized() {
+        let dir = tempfile::tempdir().unwrap();
+        let official_path = dir.path().join("Qwen3.8-Flash-Next-Gyro-M-TQ2_0.gguf");
+        gguf(&official_path, BIG);
+        let renamed_path = dir
+            .path()
+            .join("Qwen3.8-Flash-Next-Gyro-M-abliterated-TQ2_0.gguf");
+        fixture::write_arch(&renamed_path, "qwen4exp", None, &[], 0);
+        fs::File::options()
+            .write(true)
+            .open(&renamed_path)
+            .unwrap()
+            .set_len(BIG)
+            .unwrap();
+
+        let found = scan(&dir.path().to_string_lossy()).unwrap();
+        assert_eq!(found.groups.len(), 2, "{found:?}");
+
+        let official = found
+            .groups
+            .iter()
+            .find(|g| g.first_shard == "Qwen3.8-Flash-Next-Gyro-M-TQ2_0.gguf")
+            .unwrap();
+        assert_eq!(
+            (
+                official.kind.as_str(),
+                official.family.as_deref(),
+                official.quant.as_deref()
+            ),
+            ("official", Some("gyro"), Some("TQ2_0"))
+        );
+        assert!(official.installable && official.complete, "{official:?}");
+        assert!(official.warnings.is_empty(), "{:?}", official.warnings);
+
+        let renamed = found
+            .groups
+            .iter()
+            .find(|g| g.first_shard == "Qwen3.8-Flash-Next-Gyro-M-abliterated-TQ2_0.gguf")
+            .unwrap();
+        assert_eq!(
+            (
+                renamed.kind.as_str(),
+                renamed.family.as_deref(),
+                renamed.quant.as_deref()
+            ),
+            ("renamed", Some("gyro"), Some("TQ2_0"))
+        );
+        assert!(renamed.installable && renamed.complete, "{renamed:?}");
+        assert!(!renamed.warnings.is_empty(), "{renamed:?}");
+        assert!(setup_supports("gyro", "TQ1_0") && setup_supports("gyro", "TQ2_0"));
+        assert!(!setup_supports("gyro", "Q2_0"));
     }
 }
