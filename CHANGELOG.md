@@ -5,6 +5,8 @@ Maintain both languages for each version. Move unreleased changes into the actua
 
 ## [Unreleased]
 
+## [0.2.56] - 2026-12-01
+
 ### 中文
 
 - **修复本地导入无法识别 Gyro 的 TQ1_0 / TQ2_0 模型（#253）**：agentionai 发布的 Qwen3.8-Flash-Next-Gyro-S（TQ1_0）和 Gyro-M（TQ2_0）是上游正式支持的量化，但「导入本地模型」只认 Q/IQ/BF16 等文件名，导入时提示「无法从文件名识别量化版本」。现在会识别 TQ 量化并归到 Gyro 家族，官方文件名按核对过的体积（58.5 GB / 92.0 GB）直接使用，改过名的副本（如 `-abliterated-`）走改名安装、不会混用官方包；Mac 引擎仍固定 0.1.47。
