@@ -277,8 +277,8 @@ export const STARTUP_TUNING_FIELDS: readonly StartupFieldSpec[] = [
     ['vision.mmproj', '视觉投影文件', 'Vision projector path', 'text'],
     ['vision.gpu', '视觉编码使用 GPU', 'Run vision encoder on GPU', 'boolean'],
     ['vision.cuda_device', '视觉 GPU 编号', 'Vision GPU index', 'integer', undefined, 0],
-    ['vision.threads', '视觉编码 CPU 线程数', 'Vision CPU threads', 'integer', undefined, 1],
-    ['vision.max_tokens', '图片最大 token 数', 'Maximum image tokens', 'integer', undefined, 1],
+    ['vision.threads', '视觉编码 CPU 线程数', 'Vision CPU threads', 'integer', undefined, 1, 65535],
+    ['vision.max_tokens', '图片最大 token 数', 'Maximum image tokens', 'integer', undefined, 1, 2147483647],
     ['vision.min_tokens', '图片最小 token 数', 'Minimum image tokens', 'integer', undefined, 0],
   ]),
   ...fields('sampling', 'config', [
@@ -555,6 +555,58 @@ export function parseStartupConfiguration(raw: string): JsonObject {
   }
   return obj;
 }
+const VISION_REQUIRED_FIELDS = [
+  { key: 'exe', zh: '读图组件 exe', en: 'picture reader (exe)' },
+  { key: 'model', zh: '模型 model', en: 'model' },
+  { key: 'mmproj', zh: '投影文件 mmproj', en: 'projector (mmproj)' },
+] as const;
+
+const VISION_INTEGER_FIELDS: readonly [key: string, min: number, max?: number][] = [
+  ['threads', 1, 65535],
+  ['max_tokens', 1, 2147483647],
+  ['cuda_device', 0],
+  ['min_tokens', 0],
+];
+
+/**
+ * Upstream serve/server.py reader_args indexes vision["exe"], vision["mmproj"], vision["model"] directly
+ * and crashes with KeyError on any partial vision section (e.g. `{ gpu: true }`, #259).
+ */
+export function visionSectionError(config: JsonObject): string | null {
+  if (config.vision === undefined || config.vision === null || isDeepseek41Config(config)) return null;
+  if (typeof config.vision !== 'object' || Array.isArray(config.vision)) {
+    return 'vision: 必须为对象或 null / must be an object or null';
+  }
+  const vision = config.vision as JsonObject;
+  const missing: typeof VISION_REQUIRED_FIELDS[number][] = [];
+  for (const item of VISION_REQUIRED_FIELDS) {
+    const value = Object.hasOwn(vision, item.key) ? vision[item.key] : undefined;
+    if (value !== undefined && value !== null && typeof value !== 'string') {
+      return `vision.${item.key}: 必须为非空字符串（${item.zh}） / must be a nonempty string (${item.en})`;
+    }
+    if (typeof value !== 'string' || !value.trim()) missing.push(item);
+  }
+  if (missing.length) {
+    const zhMissing = missing.map(item => item.zh).join('、');
+    const enMissing = missing.map(item => item.en).join(', ');
+    return `vision 缺少 ${zhMissing}，启动读图会直接失败。请到「启用图像支持」选择读图组件、模型和投影文件 / vision is missing ${enMissing}; the picture reader will fail to start. Open "Enable image support" and pick the picture reader, the model and the projector.`;
+  }
+  if (Object.hasOwn(vision, 'gpu') && vision.gpu !== undefined && vision.gpu !== null && typeof vision.gpu !== 'boolean') {
+    return 'vision.gpu: 必须为布尔值 / must be a boolean';
+  }
+  for (const [key, min, max] of VISION_INTEGER_FIELDS) {
+    if (!Object.hasOwn(vision, key)) continue;
+    const value = vision[key];
+    if (value === undefined || value === null) continue;
+    if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < min || (max !== undefined && value > max)) {
+      return max !== undefined
+        ? `vision.${key}: 必须为 ${min}–${max} 的整数 / must be an integer between ${min} and ${max}`
+        : `vision.${key}: 必须为非负整数 / must be a nonnegative integer`;
+    }
+  }
+  return null;
+}
+
 export function validateStartupConfiguration(config: JsonObject): void {
   startupServiceEndpoint(config);
   const concurrencyError = concurrencyConfigError(config); if (concurrencyError) throw new Error(concurrencyError);
@@ -586,7 +638,8 @@ export function validateStartupConfiguration(config: JsonObject): void {
   if (config.api_key !== undefined && typeof config.api_key !== 'string' && !(Array.isArray(config.api_key) && config.api_key.every(key => typeof key === 'string' && !!key.trim()))) throw new Error('api_key: 必须为字符串或非空密钥的数组 / must be a string or an array of nonempty keys');
   if (config.pool_cores !== undefined && config.pool_cores !== null && config.pool_cores !== '' && !poolCoresValid(config.pool_cores)) throw new Error('pool_cores: 逻辑处理器编号，如 "0,2,4,6" 或 "2-14:2" / logical processor numbers like "0,2,4,6" or "2-14:2"');
   if (config.gpu_roles !== undefined && config.gpu_roles !== null && !parseSaved(config.gpu_roles)) throw new Error('gpu_roles: 每张卡为 main / helper / off，最多一张 main / each card is main, helper or off, with at most one main');
-  for (const key of ['sampling', 'env', 'vision']) if (config[key] !== undefined && config[key] !== null && (!config[key] || typeof config[key] !== 'object' || Array.isArray(config[key]))) throw new Error(`${key}: 必须为对象或 null / must be an object or null`);
+  for (const key of ['sampling', 'env']) if (config[key] !== undefined && config[key] !== null && (!config[key] || typeof config[key] !== 'object' || Array.isArray(config[key]))) throw new Error(`${key}: 必须为对象或 null / must be an object or null`);
+  const visionError = visionSectionError(config); if (visionError) throw new Error(visionError);
   // tool_call_recovery: Strata 0.2.8 turns it on by default and stops the start on anything but true or false (null too).
   for (const key of ['api_monitor', 'open_browser', 'lazy_load', 'fit_max_tokens', 'tool_call_recovery']) if (config[key] !== undefined && typeof config[key] !== 'boolean') throw new Error(`${key}: 必须为布尔值 / must be a boolean`);
   // Strata refuses to start on a non-boolean here ("false", 0, 1); null and a missing key mean "use the default".
