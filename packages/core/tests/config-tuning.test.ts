@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { addStartupArgument, applyStartupField, applyStartupTuning, appendStartupArgument, startupArgumentAddTarget, captureUserArgs, effectiveArgsOf, mergeUserArgs, STARTUP_FIELD_HINTS, parseStartupConfiguration, replaceStartupArgument, STARTUP_ENGINE_FLAGS, STARTUP_TUNING_FIELDS, startupArgsOf, startupArgumentRows, startupFieldValue, startupTuningOf, validateStartupConfiguration } from '../src/config-tuning';
+import { addStartupArgument, applyStartupField, applyStartupTuning, appendStartupArgument, startupArgumentAddTarget, captureUserArgs, effectiveArgsOf, mergeUserArgs, STARTUP_FIELD_HINTS, parseStartupConfiguration, replaceStartupArgument, STARTUP_ENGINE_FLAGS, STARTUP_TUNING_FIELDS, startupArgsOf, startupArgumentRows, startupFieldValue, startupTuningOf, validateStartupConfiguration, visionSectionError } from '../src/config-tuning';
 
 const config = { exe: 'engine.exe', args: ['--native', '模型.gguf', '--max-context', '524288', '--kv', 'int8', '--rope-scale', '2'], threads: 8, sampling: { temperature: .6 }, vision: { gpu: true }, mcp: [{ name: 'calculator' }], api_key: 'preserved' };
 describe('startup configuration tuning', () => {
@@ -41,7 +41,7 @@ describe('startup configuration tuning', () => {
 const field = (key: string) => STARTUP_TUNING_FIELDS.find(item => item.key === key)!;
 const complete = {
   args: ['--native', 'D:\\AI Models\\weights.gguf', '--max-context', '65536', '--custom-next', 'alpha beta', '--control-vector-layer-range', '4', '44', '--custom-next', '-3', '--stats'],
-  vision: { threads: 3, gpu: false, custom: [null, false, 1.25] },
+  vision: { exe: 'D:\\Strata\\engine\\strata-vision.exe', model: 'D:\\AI Models\\weights.gguf', mmproj: 'D:\\AI Models\\mmproj.gguf', threads: 3, gpu: false, custom: [null, false, 1.25] },
   sampling: { temperature: .6, top_p: .95 },
   mcp: [{ name: 'calculator', args: ['--mode', 'stdio'], enabled: false }],
   env: { CUSTOM: 'keep' }, custom: { list: [12, null, 'keep'], empty: null }, api_key: 'keep-secret',
@@ -78,7 +78,7 @@ describe('complete graphical and JSON startup configuration', () => {
     expect(startupFieldValue(falseConfig, field('api_monitor'))).toBe('false');
     expect(applyStartupField(falseConfig, field('api_monitor'), '')).toEqual(complete);
     const noVisionThreads = applyStartupField(complete, field('vision.threads'), '');
-    expect(noVisionThreads.vision).toEqual({ gpu: false, custom: [null, false, 1.25] });
+    expect(noVisionThreads.vision).toEqual({ exe: 'D:\\Strata\\engine\\strata-vision.exe', model: 'D:\\AI Models\\weights.gguf', mmproj: 'D:\\AI Models\\mmproj.gguf', gpu: false, custom: [null, false, 1.25] });
   });
   it('edits/removes a selected repeated or unknown argument without changing the other occurrences', () => {
     const rows = startupArgumentRows(complete);
@@ -349,5 +349,106 @@ describe('network and GPU power startup settings', () => {
       for (const text of ['1', '0', 'yes', 'False']) expect(() => applyStartupField(base, projection, text)).toThrow('experimental_speed_projection');
       for (const value of ['false', 'true', 0, 1, {}, []]) expect(() => validateStartupConfiguration({ ...base, sampling: { experimental_speed_projection: value } })).toThrow('experimental_speed_projection');
     });
+  });
+});
+
+describe('vision section completeness (#259)', () => {
+  const fullVision = {
+    exe: 'D:\\Strata\\engine\\strata-vision.exe',
+    model: 'D:\\Models\\Qwen.gguf',
+    mmproj: 'D:\\Models\\mmproj.gguf',
+    gpu: true,
+    threads: 8,
+    max_tokens: 1024,
+  };
+
+  it('rejects partial { gpu: true } with bare --vision and names exe, model and mmproj', () => {
+    const broken = { args: ['--native', 'D:\\Models\\Qwen.gguf', '--vision'], vision: { gpu: true } };
+    // Reading / parsing an already-saved broken config must still succeed; validation runs on save only.
+    expect(() => parseStartupConfiguration(JSON.stringify(broken))).not.toThrow();
+    const error = visionSectionError(broken);
+    expect(error).not.toBeNull();
+    expect(error).toContain('exe');
+    expect(error).toContain('model');
+    expect(error).toContain('mmproj');
+    expect(error).toContain('启用图像支持');
+    expect(error).toContain('Enable image support');
+    expect(() => validateStartupConfiguration(broken)).toThrow(error!);
+  });
+
+  it('still rejects when only some of exe/model/mmproj are set and names exactly the still-missing ones', () => {
+    const cases: { vision: Record<string, unknown>; missing: string[]; present: string[] }[] = [
+      { vision: { exe: fullVision.exe }, missing: ['model', 'mmproj'], present: ['exe'] },
+      { vision: { model: fullVision.model }, missing: ['exe', 'mmproj'], present: ['model'] },
+      { vision: { mmproj: fullVision.mmproj }, missing: ['exe', 'model'], present: ['mmproj'] },
+      { vision: { exe: fullVision.exe, model: fullVision.model, mmproj: '   ' }, missing: ['mmproj'], present: ['exe', 'model'] },
+      { vision: { exe: fullVision.exe, model: null, mmproj: fullVision.mmproj }, missing: ['model'], present: ['exe', 'mmproj'] },
+      { vision: { exe: '', model: fullVision.model, mmproj: fullVision.mmproj }, missing: ['exe'], present: ['model', 'mmproj'] },
+    ];
+    for (const { vision, missing, present } of cases) {
+      const error = visionSectionError({ args: ['--vision'], vision });
+      expect(error).not.toBeNull();
+      const [zhPart, enPart] = error!.split(' / ');
+      const zhMissing = zhPart!.match(/^vision 缺少 (.+?)，/)?.[1] ?? '';
+      const enMissing = enPart!.match(/^vision is missing (.+?);/)?.[1] ?? '';
+      for (const key of missing) {
+        expect(zhMissing).toContain(key);
+        expect(enMissing).toContain(key);
+      }
+      for (const key of present) {
+        expect(zhMissing).not.toContain(key);
+        expect(enMissing).not.toContain(key);
+      }
+      expect(() => validateStartupConfiguration({ args: ['--vision'], vision })).toThrow(error!);
+    }
+  });
+
+  it('accepts a complete vision section and valid optional fields', () => {
+    const ok = { args: ['--native', 'D:\\Models\\Qwen.gguf', '--vision'], vision: { ...fullVision, cuda_device: 0, min_tokens: 0 } };
+    expect(visionSectionError(ok)).toBeNull();
+    expect(() => validateStartupConfiguration(ok)).not.toThrow();
+    const withNullOptionals = { args: ['--vision'], vision: { exe: fullVision.exe, model: fullVision.model, mmproj: fullVision.mmproj, gpu: null, threads: null, max_tokens: null, cuda_device: null, min_tokens: null } };
+    expect(visionSectionError(withNullOptionals)).toBeNull();
+    expect(() => validateStartupConfiguration(withNullOptionals)).not.toThrow();
+  });
+
+  it('accepts vision: null, absent vision, and DeepSeek-V4.1 configs with partial or absent vision', () => {
+    for (const cfg of [
+      { args: ['--native', 'm.gguf'] },
+      { args: ['--native', 'm.gguf'], vision: null },
+      { arch: 'deepseek41', args: ['--pack', '/m/pack', '--vision', 'on'] },
+      { arch: 'deepseek41', args: ['--pack', '/m/pack', '--vision', 'on'], vision: { gpu: true } },
+    ]) {
+      expect(visionSectionError(cfg)).toBeNull();
+      expect(() => validateStartupConfiguration(cfg)).not.toThrow();
+    }
+  });
+
+  it('rejects non-object vision and wrong types or out-of-range optional fields with readable messages', () => {
+    for (const badVision of ['invalid', 42, true, []]) {
+      const error = visionSectionError({ args: [], vision: badVision as unknown as Record<string, unknown> });
+      expect(error).toContain('vision');
+      expect(() => validateStartupConfiguration({ args: [], vision: badVision })).toThrow('vision');
+    }
+    const invalidFields: [string, Record<string, unknown>][] = [
+      ['vision.exe', { ...fullVision, exe: 5 }],
+      ['vision.model', { ...fullVision, model: true }],
+      ['vision.mmproj', { ...fullVision, mmproj: [] }],
+      ['vision.gpu', { ...fullVision, gpu: 'yes' }],
+      ['vision.threads', { ...fullVision, threads: 1.5 }],
+      ['vision.threads', { ...fullVision, threads: 0 }],
+      ['vision.threads', { ...fullVision, threads: 65536 }],
+      ['vision.max_tokens', { ...fullVision, max_tokens: 0 }],
+      ['vision.max_tokens', { ...fullVision, max_tokens: 2147483648 }],
+      ['vision.cuda_device', { ...fullVision, cuda_device: -1 }],
+      ['vision.min_tokens', { ...fullVision, min_tokens: -1 }],
+    ];
+    for (const [label, vision] of invalidFields) {
+      const error = visionSectionError({ args: ['--vision'], vision });
+      expect(error).not.toBeNull();
+      expect(error).toContain(label);
+      expect(error).toContain(' / ');
+      expect(() => validateStartupConfiguration({ args: ['--vision'], vision })).toThrow(label);
+    }
   });
 });
