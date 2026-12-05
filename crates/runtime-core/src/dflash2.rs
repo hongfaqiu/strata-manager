@@ -14,6 +14,7 @@ use crate::{
 use serde::Serialize;
 use serde_json::Value;
 use std::{
+    io::Read,
     path::{Path, PathBuf},
     sync::Arc,
 };
@@ -41,6 +42,215 @@ pub const PACK_NAMES: [&str; 5] = [
 ];
 /// The upstream command this needs (Strata v0.2.10+).
 const COMMAND: &str = "strata_cli/drafting_cmd.py";
+
+/// DF2P v1 pack header constants (upstream `strata_control/drafting.py`: `_PACK_MAGIC`, `_PACK_INDEX_MAX`).
+const PACK_MAGIC: &[u8; 4] = b"DF2P";
+const PACK_VERSION: u32 = 1;
+const PACK_HEADER_BYTES: u64 = 12;
+const PACK_MIN_BYTES: u64 = 1 << 20;
+const PACK_INDEX_MAX_BYTES: u64 = 4 << 20;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ValidCustomPack {
+    pub path: PathBuf,
+    pub bytes: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CustomPackError {
+    Unreadable(String),
+    BadMagic,
+    UnsupportedVersion(u32),
+    InvalidIndex(String),
+    Truncated(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum CustomPackErrorKind {
+    Unreadable,
+    BadMagic,
+    UnsupportedVersion,
+    InvalidIndex,
+    Truncated,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomPackCheck {
+    pub ok: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error: Option<CustomPackErrorKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Validates a user-supplied DF2P v1 DFlash2 pack file without reading tensor bytes or hashing the file.
+///
+/// Matches upstream `strata_control/drafting.py` (`custom_pack_ok`):
+/// - 12-byte header: `"DF2P"` magic, u32 LE version == 1, u32 LE index_len in `1..=4 MiB`
+/// - file size > 1 MiB and `12 + index_len <= file_size`
+/// - index lines starting with `"t"` with >= 7 fields (`t name dtype rows cols offset bytes`)
+/// - max `offset + bytes` (`end`) > 0 and `12 + index_len + end <= file_size`
+pub fn validate_custom_pack(path: &Path) -> Result<ValidCustomPack, CustomPackError> {
+    if path.as_os_str().is_empty() {
+        return Err(CustomPackError::Unreadable("empty path".into()));
+    }
+    let mut file =
+        std::fs::File::open(path).map_err(|e| CustomPackError::Unreadable(e.to_string()))?;
+    let meta = file
+        .metadata()
+        .map_err(|e| CustomPackError::Unreadable(e.to_string()))?;
+    if !meta.is_file() {
+        return Err(CustomPackError::Unreadable("not a regular file".into()));
+    }
+    let file_len = meta.len();
+    if file_len < PACK_HEADER_BYTES {
+        return Err(CustomPackError::Truncated(format!(
+            "file is {file_len} bytes, smaller than the 12-byte DF2P header"
+        )));
+    }
+    let mut head = [0u8; 12];
+    file.read_exact(&mut head).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            CustomPackError::Truncated(e.to_string())
+        } else {
+            CustomPackError::Unreadable(e.to_string())
+        }
+    })?;
+    if &head[0..4] != PACK_MAGIC {
+        return Err(CustomPackError::BadMagic);
+    }
+    let version = u32::from_le_bytes([head[4], head[5], head[6], head[7]]);
+    if version != PACK_VERSION {
+        return Err(CustomPackError::UnsupportedVersion(version));
+    }
+    let index_len = u32::from_le_bytes([head[8], head[9], head[10], head[11]]) as u64;
+    if index_len == 0 || index_len > PACK_INDEX_MAX_BYTES {
+        return Err(CustomPackError::InvalidIndex(format!(
+            "index length {index_len} is out of range (1..={PACK_INDEX_MAX_BYTES})"
+        )));
+    }
+    if file_len <= PACK_MIN_BYTES {
+        return Err(CustomPackError::Truncated(format!(
+            "file size {file_len} bytes must be larger than 1 MiB"
+        )));
+    }
+    let index_end = PACK_HEADER_BYTES
+        .checked_add(index_len)
+        .ok_or_else(|| CustomPackError::InvalidIndex("index length overflow".into()))?;
+    if index_end > file_len {
+        return Err(CustomPackError::InvalidIndex(format!(
+            "header + index ({index_end} bytes) exceeds file size ({file_len} bytes)"
+        )));
+    }
+    let mut index = vec![0u8; index_len as usize];
+    file.read_exact(&mut index).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            CustomPackError::Truncated(e.to_string())
+        } else {
+            CustomPackError::Unreadable(e.to_string())
+        }
+    })?;
+    let text = String::from_utf8_lossy(&index);
+    let mut end: u64 = 0;
+    for line in text.lines() {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        if parts.len() >= 7 && parts[0] == "t" {
+            let offset = parts[5].parse::<u64>().map_err(|_| {
+                CustomPackError::InvalidIndex(format!("invalid tensor offset: {}", parts[5]))
+            })?;
+            let bytes = parts[6].parse::<u64>().map_err(|_| {
+                CustomPackError::InvalidIndex(format!("invalid tensor bytes: {}", parts[6]))
+            })?;
+            let tensor_end = offset.checked_add(bytes).ok_or_else(|| {
+                CustomPackError::InvalidIndex("tensor offset + bytes overflow".into())
+            })?;
+            end = end.max(tensor_end);
+        }
+    }
+    if end == 0 {
+        return Err(CustomPackError::InvalidIndex(
+            "index contains no valid tensor entries".into(),
+        ));
+    }
+    let total_needed = index_end
+        .checked_add(end)
+        .ok_or_else(|| CustomPackError::InvalidIndex("pack extent overflow".into()))?;
+    if total_needed > file_len {
+        return Err(CustomPackError::Truncated(format!(
+            "tensors require {total_needed} bytes, but file is {file_len} bytes"
+        )));
+    }
+    let canonical =
+        dunce::canonicalize(path).map_err(|e| CustomPackError::Unreadable(e.to_string()))?;
+    Ok(ValidCustomPack {
+        path: canonical,
+        bytes: file_len,
+    })
+}
+
+/// RPC wrapper around [`validate_custom_pack`] returning the canonicalized absolute path and size on success,
+/// or a structured error kind and detail on failure.
+pub fn check_custom_pack(path: &str) -> CustomPackCheck {
+    let trimmed = path.trim();
+    match validate_custom_pack(Path::new(trimmed)) {
+        Ok(valid) => CustomPackCheck {
+            ok: true,
+            path: Some(valid.path.to_string_lossy().into_owned()),
+            bytes: Some(valid.bytes),
+            error: None,
+            version: None,
+            detail: None,
+        },
+        Err(CustomPackError::BadMagic) => CustomPackCheck {
+            ok: false,
+            path: None,
+            bytes: None,
+            error: Some(CustomPackErrorKind::BadMagic),
+            version: None,
+            detail: None,
+        },
+        Err(CustomPackError::UnsupportedVersion(version)) => CustomPackCheck {
+            ok: false,
+            path: None,
+            bytes: None,
+            error: Some(CustomPackErrorKind::UnsupportedVersion),
+            version: Some(version),
+            detail: None,
+        },
+        Err(CustomPackError::InvalidIndex(detail)) => CustomPackCheck {
+            ok: false,
+            path: None,
+            bytes: None,
+            error: Some(CustomPackErrorKind::InvalidIndex),
+            version: None,
+            detail: Some(detail),
+        },
+        Err(CustomPackError::Truncated(detail)) => CustomPackCheck {
+            ok: false,
+            path: None,
+            bytes: None,
+            error: Some(CustomPackErrorKind::Truncated),
+            version: None,
+            detail: Some(detail),
+        },
+        Err(CustomPackError::Unreadable(detail)) => CustomPackCheck {
+            ok: false,
+            path: None,
+            bytes: None,
+            error: Some(CustomPackErrorKind::Unreadable),
+            version: None,
+            detail: Some(detail),
+        },
+    }
+}
 
 /// The model data folder an argument list belongs to (drafting.data_dir_of): `--pack
 /// <data>/packs/<tag>`, else `--mtp <data>/mtp/rt`; a numeric `--mtp N` is a count, not a path.
@@ -516,5 +726,139 @@ mod tests {
         assert!(!stock_plan.tuned_update);
         assert_eq!(stock_plan.download_gb, 1.2);
         assert_eq!(stock_plan.disk_gb, 0.52);
+    }
+
+    fn write_df2p_pack(
+        path: &Path,
+        magic: &[u8; 4],
+        version: u32,
+        index_len_override: Option<u32>,
+        index: &str,
+        total_size: u64,
+    ) {
+        use std::io::Write;
+        let mut file = std::fs::File::create(path).unwrap();
+        let index_bytes = index.as_bytes();
+        let index_len = index_len_override.unwrap_or(index_bytes.len() as u32);
+        file.write_all(magic).unwrap();
+        file.write_all(&version.to_le_bytes()).unwrap();
+        file.write_all(&index_len.to_le_bytes()).unwrap();
+        file.write_all(index_bytes).unwrap();
+        file.set_len(total_size).unwrap();
+    }
+
+    #[test]
+    fn custom_pack_valid_passes_and_returns_canonical_path_and_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("custom.pack");
+        let index = "cfg hidden 2560\ncfg vocab 248320\nt layer0.w q4_0 64 64 0 524288\nt layer1.w q4_0 64 64 524288 600000\n";
+        let min_needed = 12 + index.len() as u64 + 524288 + 600000;
+        write_df2p_pack(&path, b"DF2P", 1, None, index, min_needed);
+
+        let valid = validate_custom_pack(&path).expect("valid pack should pass");
+        assert_eq!(valid.path, dunce::canonicalize(&path).unwrap());
+        assert_eq!(valid.bytes, min_needed);
+
+        let check = check_custom_pack(path.to_str().unwrap());
+        assert!(check.ok);
+        assert_eq!(
+            check.path.as_deref(),
+            Some(valid.path.to_string_lossy().as_ref())
+        );
+        assert_eq!(check.bytes, Some(min_needed));
+        assert_eq!(check.error, None);
+    }
+
+    #[test]
+    fn custom_pack_rejects_bad_magic() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("bad-magic.pack");
+        let index = "t w q4_0 64 64 0 1048576\n";
+        write_df2p_pack(&path, b"GGUF", 1, None, index, (1 << 20) + 4096);
+
+        assert_eq!(validate_custom_pack(&path), Err(CustomPackError::BadMagic));
+        let check = check_custom_pack(path.to_str().unwrap());
+        assert!(!check.ok);
+        assert_eq!(check.error, Some(CustomPackErrorKind::BadMagic));
+    }
+
+    #[test]
+    fn custom_pack_rejects_wrong_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("v2.pack");
+        let index = "t w q4_0 64 64 0 1048576\n";
+        write_df2p_pack(&path, b"DF2P", 2, None, index, (1 << 20) + 4096);
+
+        assert_eq!(
+            validate_custom_pack(&path),
+            Err(CustomPackError::UnsupportedVersion(2))
+        );
+        let check = check_custom_pack(path.to_str().unwrap());
+        assert!(!check.ok);
+        assert_eq!(check.error, Some(CustomPackErrorKind::UnsupportedVersion));
+        assert_eq!(check.version, Some(2));
+    }
+
+    #[test]
+    fn custom_pack_rejects_index_len_above_4mib_and_zero() {
+        let temp = tempfile::tempdir().unwrap();
+        let oversized = temp.path().join("big-index.pack");
+        write_df2p_pack(
+            &oversized,
+            b"DF2P",
+            1,
+            Some((4 << 20) + 1),
+            "t w q4_0 1 1 0 1024\n",
+            5 << 20,
+        );
+        assert!(matches!(
+            validate_custom_pack(&oversized),
+            Err(CustomPackError::InvalidIndex(_))
+        ));
+        let check = check_custom_pack(oversized.to_str().unwrap());
+        assert_eq!(check.error, Some(CustomPackErrorKind::InvalidIndex));
+
+        let zero = temp.path().join("zero-index.pack");
+        write_df2p_pack(&zero, b"DF2P", 1, Some(0), "", (1 << 20) + 4096);
+        assert!(matches!(
+            validate_custom_pack(&zero),
+            Err(CustomPackError::InvalidIndex(_))
+        ));
+    }
+
+    #[test]
+    fn custom_pack_rejects_tensor_end_past_eof() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("truncated-tensor.pack");
+        let index = "t w q4_0 64 64 0 2097152\n";
+        write_df2p_pack(&path, b"DF2P", 1, None, index, (1 << 20) + 4096);
+
+        assert!(matches!(
+            validate_custom_pack(&path),
+            Err(CustomPackError::Truncated(_))
+        ));
+        let check = check_custom_pack(path.to_str().unwrap());
+        assert!(!check.ok);
+        assert_eq!(check.error, Some(CustomPackErrorKind::Truncated));
+    }
+
+    #[test]
+    fn custom_pack_rejects_size_at_or_below_1mib_and_unreadable() {
+        let temp = tempfile::tempdir().unwrap();
+        let exact_1mib = temp.path().join("exact-1mib.pack");
+        let index = "t w q4_0 64 64 0 1024\n";
+        write_df2p_pack(&exact_1mib, b"DF2P", 1, None, index, 1 << 20);
+        assert!(matches!(
+            validate_custom_pack(&exact_1mib),
+            Err(CustomPackError::Truncated(_))
+        ));
+
+        let missing = temp.path().join("missing.pack");
+        assert!(matches!(
+            validate_custom_pack(&missing),
+            Err(CustomPackError::Unreadable(_))
+        ));
+        let check = check_custom_pack(missing.to_str().unwrap());
+        assert_eq!(check.error, Some(CustomPackErrorKind::Unreadable));
     }
 }

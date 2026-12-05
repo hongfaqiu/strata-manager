@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { applyDrafting, dflash2DownloadCopy, dflash2FetchProgress, draftingChoices, draftingConcurrencyNote, draftingConcurrencyPolicy, draftingFamilyOf, draftingModeOf, draftingRequestsOf, draftingSupport, effectiveDraftingOf, engineServesDflash2, normalizeDrafting, resolveDraftingBackend } from '../src/drafting';
+import { applyCustomDflash2Pack, applyDrafting, clearCustomDflash2Pack, customDflash2PackErrorMessage, customDflash2PackOf, DFLASH2_CUSTOM_PACK_SINCE_RELEASE, dflash2DownloadCopy, dflash2FetchProgress, draftingChoices, draftingConcurrencyNote, draftingConcurrencyPolicy, draftingFamilyOf, draftingModeOf, draftingRequestsOf, draftingSupport, effectiveDraftingOf, engineServesDflash2, normalizeDrafting, releaseSupportsCustomDflash2Pack, resolveDraftingBackend } from '../src/drafting';
 
 describe('drafting (upstream v0.2.6 drafting.py / drafting.ts)', () => {
   it('serves DFlash2 from engine 0.1.56 and reads the concurrent request count (Strata v0.2.10)', () => {
@@ -159,5 +159,91 @@ describe('drafting (upstream v0.2.6 drafting.py / drafting.ts)', () => {
     expect(tunedUpdateCopy.statusHint).toContain('0.34 GB');
     expect(tunedUpdateCopy.confirmSourceParagraph).toContain('Strata 签名更新源');
     expect(tunedUpdateCopy.confirmSourceParagraph).toContain('0.34 GB');
+  });
+  it('gates custom DFlash2 pack support at Strata release 0.2.26+', () => {
+    expect(DFLASH2_CUSTOM_PACK_SINCE_RELEASE).toBe('0.2.26');
+    expect(releaseSupportsCustomDflash2Pack('0.2.26')).toBe(true);
+    expect(releaseSupportsCustomDflash2Pack('v0.2.26')).toBe(true);
+    expect(releaseSupportsCustomDflash2Pack('0.2.27')).toBe(true);
+    expect(releaseSupportsCustomDflash2Pack('0.3.0')).toBe(true);
+    expect(releaseSupportsCustomDflash2Pack('0.2.25')).toBe(false);
+    expect(releaseSupportsCustomDflash2Pack('0.2.12')).toBe(false);
+    expect(releaseSupportsCustomDflash2Pack(null)).toBe(false);
+    expect(releaseSupportsCustomDflash2Pack(undefined)).toBe(false);
+    expect(releaseSupportsCustomDflash2Pack('')).toBe(false);
+    expect(releaseSupportsCustomDflash2Pack('nightly')).toBe(false);
+  });
+  it('reads, applies, and clears custom DFlash2 pack configs safely', () => {
+    // Reading: dflash2.pack > string shorthand > draft_model
+    expect(customDflash2PackOf(null)).toBeNull();
+    expect(customDflash2PackOf({ args: [] })).toBeNull();
+    expect(customDflash2PackOf({ dflash2: { pack: ' /p/a.pack ' } })).toBe('/p/a.pack');
+    expect(customDflash2PackOf({ dflash2: '/p/short.pack' })).toBe('/p/short.pack');
+    expect(customDflash2PackOf({ draft_model: '/p/legacy.pack' })).toBe('/p/legacy.pack');
+    expect(customDflash2PackOf({ dflash2: { pack: '/p/block.pack' }, draft_model: '/p/legacy.pack' })).toBe('/p/block.pack');
+
+    // Fresh apply writes dflash2.pack + drafting:'dflash2'
+    expect(applyCustomDflash2Pack({ args: [] }, '/p/my.pack', '0.1.58')).toEqual({
+      args: [],
+      drafting: 'dflash2',
+      dflash2: { pack: '/p/my.pack' },
+    });
+
+    // Preserves sibling keys in existing dflash2 object, clears mtp:false and draft_model
+    const withExisting = {
+      args: [],
+      mtp: false,
+      draft_model: '/p/old.pack',
+      dflash2: { tap: 'block-input', family: 'qwen4' },
+    };
+    const updated = applyCustomDflash2Pack(withExisting, '/p/new.pack', '0.1.58');
+    expect(updated).toEqual({
+      args: [],
+      drafting: 'dflash2',
+      dflash2: { tap: 'block-input', family: 'qwen4', pack: '/p/new.pack' },
+    });
+    expect(withExisting.dflash2).toEqual({ tap: 'block-input', family: 'qwen4' });
+
+    // Promotes string shorthand dflash2 to object and removes draft_model
+    expect(applyCustomDflash2Pack({ args: [], dflash2: '/p/old.pack', draft_model: '/p/conflict.pack' }, '/p/new.pack', '0.1.58')).toEqual({
+      args: [],
+      drafting: 'dflash2',
+      dflash2: { pack: '/p/new.pack' },
+    });
+
+    // Older / unknown engine where applyDrafting rejects 'dflash2': returns original config reference unchanged
+    const legacyCfg = { args: [], draft_model: '/p/keep.pack' };
+    expect(applyCustomDflash2Pack(legacyCfg, '/p/new.pack', '0.1.47')).toBe(legacyCfg);
+    expect(applyCustomDflash2Pack(legacyCfg, '/p/new.pack', '0.1.45')).toBe(legacyCfg);
+    expect(applyCustomDflash2Pack(legacyCfg, '/p/new.pack', null)).toBe(legacyCfg);
+    expect(applyCustomDflash2Pack(legacyCfg, '   ', '0.1.58')).toBe(legacyCfg);
+
+    // Clearing removes dflash2.pack (and whole dflash2 if empty) + draft_model, leaving drafting untouched
+    expect(clearCustomDflash2Pack({ args: [], drafting: 'dflash2', dflash2: { pack: '/p/my.pack' } })).toEqual({
+      args: [],
+      drafting: 'dflash2',
+    });
+    expect(clearCustomDflash2Pack({ args: [], drafting: 'dflash2', dflash2: { pack: '/p/my.pack', tap: 'block-input' }, draft_model: '/p/old.pack' })).toEqual({
+      args: [],
+      drafting: 'dflash2',
+      dflash2: { tap: 'block-input' },
+    });
+    expect(clearCustomDflash2Pack({ args: [], drafting: 'auto', dflash2: '/p/short.pack', draft_model: '/p/old.pack' })).toEqual({
+      args: [],
+      drafting: 'auto',
+    });
+  });
+  it('formats bilingual custom DFlash2 pack validation error messages', () => {
+    expect(customDflash2PackErrorMessage({ ok: true, path: '/p/a.pack', bytes: 2_000_000 }, true)).toBeNull();
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'badMagic' }, true)).toContain('DF2P');
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'badMagic' }, false)).toContain('DF2P');
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'unsupportedVersion', version: 2 }, true)).toContain('v2');
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'unsupportedVersion', version: 2 }, false)).toContain('v2');
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'invalidIndex' }, true)).toContain('索引');
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'invalidIndex' }, false)).toContain('index');
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'truncated' }, true)).toContain('1 MiB');
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'truncated' }, false)).toContain('1 MiB');
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'unreadable', detail: 'permission denied' }, true)).toContain('permission denied');
+    expect(customDflash2PackErrorMessage({ ok: false, error: 'unreadable', detail: 'permission denied' }, false)).toContain('permission denied');
   });
 });
