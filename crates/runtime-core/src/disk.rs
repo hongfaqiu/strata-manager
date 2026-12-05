@@ -6,6 +6,8 @@ pub(crate) mod dsv41;
 pub(crate) use dsv41::DSV41_SETS;
 #[path = "disk_nvfp4.rs"]
 pub(crate) mod nvfp4;
+#[path = "disk_qwen4.rs"]
+pub(crate) mod qwen4;
 use serde_json::Value;
 use std::{
     fs,
@@ -284,6 +286,16 @@ pub(crate) fn model_spec(
             set.arena_gb,
         ));
     }
+    // Qwen4-35B-A3B (Strata 0.2.26+, upstream --family qwen4-35b-a3b): .strata tiers + Unsloth UD GGUFs.
+    if family == qwen4::FAMILY {
+        let set = qwen4::set(quant).ok_or("模型/量化组合不被已核对的官方安装器支持")?;
+        return Ok((
+            set.tag(),
+            set.file_names(),
+            set.download_bytes(),
+            set.ram_gb,
+        ));
+    }
     // Qwen3.6 OWN_PATH: single Unsloth MTP GGUF (setup.py QWEN36_FILES / OWN_PATH_FAMILIES).
     if family == "qwen36" {
         let (download, arena) = match quant {
@@ -540,6 +552,9 @@ fn prepare_plan(
         }
         let roots = source_roots(root, settings, &data)?;
         return nvfp4::plan(root, &roots, data, quant, images);
+    }
+    if family == qwen4::FAMILY {
+        return qwen4::plan(root, data, quant);
     }
     let mut roots = source_roots(root, settings, &data)?;
     let mut model_directory = data.join("models").join(&tag);

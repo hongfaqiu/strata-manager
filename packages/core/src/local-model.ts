@@ -108,7 +108,8 @@ export function localModelCommand(group: LocalGgufGroup, request: LocalModelRequ
   }
   // An NVFP4 pack is found by --data-dir only (setup drops --gguf-dir for ready-made packs): <data>/models/<owner>--<repo>.
   const where = group.family === 'nvfp4' ? [] : ['--gguf-dir', quoted(request.ggufDirectory)];
-  const parts = [launcher, '--family', group.family ?? '?', '--model', group.quant ?? '?', ...where, '--context', String(context)];
+  const cliFamily = group.family === 'qwen4' ? 'qwen4-35b-a3b' : (group.family ?? '?');
+  const parts = [launcher, '--family', cliFamily, '--model', group.quant ?? '?', ...where, '--context', String(context)];
   if (images !== undefined) parts.push('--vision', images ? 'yes' : 'no');
   const data = dataDirectory || mtp?.dataDirectory;
   if (data) parts.push('--data-dir', quoted(data));

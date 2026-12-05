@@ -74,12 +74,25 @@ pub fn setup_supports(family: &str, quant: &str) -> bool {
         "deepseek41" => crate::disk::DSV41_SETS.iter().any(|set| set.model == quant),
         // setup.py FAMILIES nvfp4 (ready-made packs, NVIDIA only): NVFP4, NVFP4-NVIDIA, NVFP4-QAD (prepared here).
         "nvfp4" => crate::disk::nvfp4::set(quant).is_some(),
+        // Strata 0.2.26+ Qwen4-35B-A3B (upstream --family qwen4-35b-a3b): .strata builds + Unsloth UD GGUFs.
+        "qwen4" => crate::disk::qwen4::set(quant).is_some(),
         _ => false,
     }
 }
 
-const FAMILIES: [&str; 6] = ["qwen", "swift", "coder", "unsloth", "qwen36", "gyro"];
-const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，以及 Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA；上游 setup.py #444）";
+/// Map Manager's internal family id to the `--family` argument upstream `setup.py` expects.
+/// Qwen4-35B-A3B uses `qwen4` internally, while upstream `strata_control/qwen4_family.py` expects `qwen4-35b-a3b`.
+pub fn setup_cli_family(family: &str) -> &str {
+    match family {
+        "qwen4" => crate::disk::qwen4::UPSTREAM_FAMILY,
+        other => other,
+    }
+}
+
+const FAMILIES: [&str; 7] = [
+    "qwen", "swift", "coder", "unsloth", "qwen36", "gyro", "qwen4",
+];
+const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA），以及 Qwen4-35B-A3B 的 Compact、Balanced、Ultra（.strata）与 Unsloth UD-Q4_K_XL、UD-IQ4_XS、UD-IQ3_XXS（Strata 0.2.26+；上游 setup.py #444）";
 const MAX_ENTRIES: usize = 4096;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -2205,5 +2218,31 @@ mod tests {
         assert!(!renamed.warnings.is_empty(), "{renamed:?}");
         assert!(setup_supports("gyro", "TQ1_0") && setup_supports("gyro", "TQ2_0"));
         assert!(!setup_supports("gyro", "Q2_0"));
+    }
+
+    #[test]
+    fn qwen4_setup_supports_and_cli_family_mapping() {
+        for quant in [
+            "Compact",
+            "Balanced",
+            "Ultra",
+            "UD-Q4_K_XL",
+            "UD-IQ4_XS",
+            "UD-IQ3_XXS",
+        ] {
+            assert!(
+                setup_supports("qwen4", quant),
+                "qwen4 should support {quant}"
+            );
+            let (tag, names, bytes, _ram) = disk::model_spec("qwen4", quant).unwrap();
+            assert_eq!(tag, format!("qwen4-35b-a3b-{}", quant.to_ascii_lowercase()));
+            assert!(!names.is_empty());
+            assert!(bytes > 20_000_000_000);
+        }
+        assert!(!setup_supports("qwen4", "IQ3_S"));
+        assert!(!setup_supports("qwen4", "Q2_0"));
+        assert_eq!(setup_cli_family("qwen4"), "qwen4-35b-a3b");
+        assert_eq!(setup_cli_family("qwen"), "qwen");
+        assert_eq!(setup_cli_family("deepseek41"), "deepseek41");
     }
 }

@@ -1,8 +1,9 @@
 /** Snapshot of official setup.py MODELS / FAMILIES / OWN_PATH_FAMILIES.
  * Checked against Niko1221/Strata v0.2.11 (docs/MODELS.md, setup.py MODELS / OWN_PATH_FAMILIES).
- * Runtime versions can differ; qwen36 needs >= 0.1.45; Unsloth v3.1 needs >= 0.1.57; UD-Q5/Q6 need >= 0.1.44. */
+ * Qwen4-35B-A3B 自 Strata 0.2.26 发布，来源 strata_control/qwen4_family.py + qwen4_fit.py。
+ * Runtime versions can differ; qwen36 needs >= 0.1.45; Unsloth v3.1 needs >= 0.1.57; UD-Q5/Q6 need >= 0.1.44; qwen4 needs >= 0.1.74 (strata-q4-lite). */
 export const UPSTREAM_REVISION = 'c3b3f5035506f3e966f1b4b7b188aeaabae92f1d';
-export type CatalogFamily = 'qwen' | 'swift' | 'coder' | 'unsloth' | 'qwen36' | 'deepseek41' | 'nvfp4';
+export type CatalogFamily = 'qwen' | 'swift' | 'coder' | 'unsloth' | 'qwen36' | 'deepseek41' | 'nvfp4' | 'qwen4';
 export interface CatalogQuantInfo {
   downloadGB: number;
   ramGB: number;
@@ -23,6 +24,8 @@ export interface CatalogQuantInfo {
   qualityNote?: { zh: string; en: string };
   /** setup.py MODELS[*].prepare_gb: GB the one-time conversion on this PC writes (NVFP4-QAD, tools/nvfp4_local_pack.py prepare). */
   prepareGB?: number;
+  /** Extra disk written on this PC beyond the download (GB = 10^9 bytes), from upstream qwen4_family.GGUF_QUANTS[*].extra_gb (trunk view + iq_pack + MTP runtime). */
+  extraDiskGB?: number;
 }
 export interface CatalogModel {
   id: string;
@@ -48,6 +51,7 @@ export interface CatalogModel {
 
 const source = `https://github.com/Niko1221/Strata/blob/${UPSTREAM_REVISION}/setup.py`;
 const DEEPSEEK41_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.9/setup.py';
+const QWEN4_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.27/terminal/strata_control/qwen4_family.py';
 const snapshotDate = '2026-11-05';
 export const MODEL_CATALOG: CatalogModel[] = [
   { id: 'qwen', family: 'qwen', name: 'Qwen3.8-Flash-Next', quants: ['Q2_0', 'IQ2_XS', 'IQ3_XXS', 'IQ3_S'], images: true, source, snapshotDate,
@@ -110,6 +114,68 @@ export const MODEL_CATALOG: CatalogModel[] = [
         qualityNote: { zh: 'NVIDIA 官方 NVFP4 checkpoint 的转换版，大小和速度与 NVFP4 相同。', en: "NVIDIA's own NVFP4 checkpoint, converted; the same size and speed as NVFP4." } },
       'NVFP4-QAD': { downloadGB: 102.2, ramGB: 80, nvidiaOnly: true, minEngine: '0.1.45', prepareGB: 110,
         qualityNote: { zh: 'NVIDIA 为 FP4 训练的版本（FP4-Local），短提示略快。', en: "NVIDIA's FP4-trained checkpoint (FP4-Local), slightly faster on short prompts." } },
+    } },
+  // Strata 0.2.26+ Qwen4-35B-A3B (upstream --family qwen4-35b-a3b; checked against v0.2.27 strata_control/qwen4_family.py + qwen4_fit.py + setup.py).
+  // Engine: component strata-q4-lite (0.1.74+ required for .strata tiers). Vision is off in Manager (NVIDIA/AMD in-app vision not ready in 0.2.27).
+  // downloadGB (GB = 10^9 bytes):
+  //   .strata = BUILD_BYTES + PLE Q4 (11.520 GB) + MTP (0.375 GB) + Vision (0.893 GB) (Loop 0.147 GB excluded by default)
+  //   GGUF    = GGUF_QUANTS[*].shard1 + shard2 PLE IQ4_NL (11.520 GB) + mmproj-BF16.gguf (0.903 GB)
+  // ramGB (upstream setup.py MODELS[*].ram_gb):
+  //   .strata = ceil(qwen4_fit.disk_gb(build, "Q4", False, False, False)) = ceil((BUILD_BYTES + PLE_Q4) / 1e9)
+  //   GGUF    = ceil((GGUF_QUANTS[*].shard1 + GGUF_PLE_BYTES) / 1e9)
+  // extraDiskGB (upstream qwen4_family.GGUF_QUANTS[*].extra_gb): trunk view + iq_pack + MTP runtime written on disk beyond the download.
+  { id: 'qwen4', family: 'qwen4', name: 'Qwen4-35B-A3B',
+    quants: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS'],
+    images: false, source: QWEN4_SOURCE, snapshotDate: '2026-12-04', minRelease: '0.2.26', minEngine: '0.1.74',
+    quantInfo: {
+      Compact: {
+        // (11_489_329_152 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 24.278; ceil((11_489_329_152 + 11_520_226_288) / 1e9) = 24
+        downloadGB: 24.28, ramGB: 24, experimental: true, minEngine: '0.1.74',
+        qualityNote: {
+          zh: 'Strata 官方 .strata 最小档（11.49 GB + 配套 PLE Q4 / MTP / Vision），适合 12–16 GB 显卡或内存有限设备；Intel Arc 目前请改选 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
+          en: 'Smallest official .strata build (11.49 GB + PLE Q4 / MTP / Vision), for 12–16 GB GPUs or limited-RAM PCs; Intel Arc currently uses Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
+        },
+      },
+      Balanced: {
+        // (22_636_199_936 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 35.425; ceil((22_636_199_936 + 11_520_226_288) / 1e9) = 35
+        downloadGB: 35.42, ramGB: 35, experimental: true, minEngine: '0.1.74',
+        qualityNote: {
+          zh: 'Strata 官方 .strata 中档（22.64 GB + 配套 PLE Q4 / MTP / Vision），面向 24 GB 显卡；Intel Arc 目前请改选 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
+          en: 'Middle official .strata build (22.64 GB + PLE Q4 / MTP / Vision), for 24 GB GPUs; Intel Arc currently uses Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
+        },
+      },
+      Ultra: {
+        // (28_078_309_376 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 40.867; ceil((28_078_309_376 + 11_520_226_288) / 1e9) = 40
+        downloadGB: 40.87, ramGB: 40, experimental: true, minEngine: '0.1.74',
+        qualityNote: {
+          zh: 'Strata 官方 .strata 最高质量档（28.08 GB + 配套 PLE Q4 / MTP / Vision），面向 32 GB 及以上显卡；Intel Arc 目前请改选 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
+          en: 'Highest-quality official .strata build (28.08 GB + PLE Q4 / MTP / Vision), for 32 GB+ GPUs; Intel Arc currently uses Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
+        },
+      },
+      'UD-Q4_K_XL': {
+        // (24_719_106_144 + 11_520_258_240 + 902_822_144) / 1e9 = 37.142; ceil((24_719_106_144 + 11_520_258_240) / 1e9) = 37; extra_gb = 27.0
+        downloadGB: 37.14, ramGB: 37, extraDiskGB: 27.0, experimental: true,
+        qualityNote: {
+          zh: 'Unsloth 默认动态量化 GGUF（24.72 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），安装时另写约 27 GB（trunk view + iq_pack + MTP 运行时）；支持 Intel Arc。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
+          en: 'Default Unsloth dynamic GGUF (24.72 GB + shared PLE 11.52 GB + mmproj 0.90 GB); install writes ~27 GB extra (trunk view + iq_pack + MTP runtime). Supported on Intel Arc. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+        },
+      },
+      'UD-IQ4_XS': {
+        // (20_516_282_464 + 11_520_258_240 + 902_822_144) / 1e9 = 32.939; ceil((20_516_282_464 + 11_520_258_240) / 1e9) = 33; extra_gb = 23.0
+        downloadGB: 32.94, ramGB: 33, extraDiskGB: 23.0, experimental: true,
+        qualityNote: {
+          zh: 'Unsloth 动态量化 GGUF（20.52 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），更快、可完整放入 24 GB 显卡，安装时另写约 23 GB；支持 Intel Arc。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
+          en: 'Unsloth dynamic GGUF (20.52 GB + shared PLE 11.52 GB + mmproj 0.90 GB), faster and fits fully on a 24 GB GPU; install writes ~23 GB extra. Supported on Intel Arc. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+        },
+      },
+      'UD-IQ3_XXS': {
+        // (17_214_963_808 + 11_520_258_240 + 902_822_144) / 1e9 = 29.638; ceil((17_214_963_808 + 11_520_258_240) / 1e9) = 29; extra_gb = 19.5
+        downloadGB: 29.64, ramGB: 29, extraDiskGB: 19.5, experimental: true,
+        qualityNote: {
+          zh: 'Unsloth 最小动态量化 GGUF（17.21 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），面向 12–16 GB 显卡，安装时另写约 19.5 GB；支持 Intel Arc。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
+          en: 'Smallest Unsloth dynamic GGUF (17.21 GB + shared PLE 11.52 GB + mmproj 0.90 GB), for 12–16 GB GPUs; install writes ~19.5 GB extra. Supported on Intel Arc. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+        },
+      },
     } },
 ];
 

@@ -67,7 +67,7 @@ export function localRuntimePackageSelection(
   return { chosen: missing ? undefined : chosen, missing };
 }
 
-/** Catalog families upstream has measured on Metal (hide Qwen3.6 / Swift / Coder). */
+/** Catalog families upstream has measured on Metal (hide Qwen3.6 / Swift / Coder / DeepSeek / NVFP4 / Qwen4). */
 export function macCatalogFamilyAllowed(family: string): boolean {
   return family === 'qwen' || family === 'unsloth';
 }

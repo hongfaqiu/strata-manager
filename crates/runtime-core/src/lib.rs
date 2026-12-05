@@ -3872,6 +3872,16 @@ pub(crate) fn nvfp4_refusal(os: &str, backend: &str, nvidia: bool) -> Option<Str
     (!nvidia).then(|| format!("没有检测到 NVIDIA 显卡：NVFP4 只能在 NVIDIA 显卡上运行（AMD、Intel 引擎没有 NVFP4 内核）/ No NVIDIA card found: NVFP4 runs on NVIDIA cards only. {OTHER}"))
 }
 
+pub(crate) fn qwen4_release_refusal(release: Option<&str>) -> Option<String> {
+    if engine_version_at_least(release, &disk::qwen4::MIN_RELEASE) {
+        return None;
+    }
+    let current = release.unwrap_or("未知 / unknown");
+    Some(format!(
+        "Qwen4-35B-A3B 需要 Strata 0.2.26 或更新版本（当前：{current}）；请先更新 Strata / Qwen4-35B-A3B needs Strata 0.2.26 or newer (current: {current}); update Strata first"
+    ))
+}
+
 pub(crate) fn engine_version_at_least(version: Option<&str>, need: &[u32]) -> bool {
     let Some(version) = version else {
         return false;
@@ -4015,6 +4025,18 @@ fn run_setup_with_preflight_options(
             ));
         }
     }
+    if model == disk::qwen4::FAMILY {
+        let release =
+            discovery::release_version(&root, discovery::runtime_version(&root, None).as_deref());
+        if let Some(refusal) = qwen4_release_refusal(release.as_deref()) {
+            return Err(refusal);
+        }
+        if images {
+            return Err(
+                "Qwen4-35B-A3B 暂不支持图像 / Qwen4-35B-A3B does not support images yet".into(),
+            );
+        }
+    }
     if options
         .as_ref()
         .is_some_and(|options| options.gpu_roles.is_some())
@@ -4081,7 +4103,7 @@ fn run_setup_with_preflight_options(
         "--no-start".into(),
         "--no-browser".into(),
         "--family".into(),
-        model,
+        local_model::setup_cli_family(&model).to_owned(),
         "--model".into(),
         quant,
         "--context".into(),
@@ -5267,5 +5289,15 @@ ThreadingHTTPServer((a.host,a.port),Handler).serve_forever()
             output("cmd.exe", &["/d", "/q", "/c", "exit 0"]),
             Some(String::new())
         );
+    }
+
+    #[test]
+    fn qwen4_release_version_gate_requires_0_2_26() {
+        let missing = qwen4_release_refusal(None).unwrap();
+        assert!(missing.contains("0.2.26") && missing.contains("Qwen4-35B-A3B"));
+        let older = qwen4_release_refusal(Some("0.2.25")).unwrap();
+        assert!(older.contains("0.2.25") && older.contains("0.2.26"));
+        assert!(qwen4_release_refusal(Some("0.2.26")).is_none());
+        assert!(qwen4_release_refusal(Some("v0.2.27")).is_none());
     }
 }

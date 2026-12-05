@@ -277,6 +277,7 @@ fn family_name(family: &str) -> Option<&'static str> {
         "unsloth" => Some("qwen3.8-flash-next-unsloth"),
         "qwen36" => Some("qwen3.6-35b-a3b"), // setup.py OWN_PATH_FAMILIES name
         "nvfp4" => Some(crate::disk::nvfp4::MODEL_NAME), // setup.py FAMILIES["nvfp4"]["name"]
+        "qwen4" => Some(crate::disk::qwen4::UPSTREAM_FAMILY), // strata_control/qwen4_family.py FAMILY
         // Manager's ORCA.md import (orca_import.rs), not a setup.py family.
         "orca" => Some("orcarouter-qwen3.8-flash-next-uncensored"),
         _ => None,
@@ -306,12 +307,17 @@ fn expected_model_name(intent: &SetupIntent) -> Option<String> {
     family_name(&intent.family).map(|name| format!("{name}-{}", intent.quant.to_ascii_lowercase()))
 }
 
-/// The config file a family that shares one model_name across sets writes: `strata-<tag lower>.json` (setup.py cfg_path).
+/// The config file a family writes when its filename is pinned to its tag: `strata-<tag lower>.json` (setup.py cfg_path).
 fn expected_config_file(intent: &SetupIntent) -> Option<String> {
-    (intent.family == dsv41::FAMILY)
-        .then(|| dsv41::set(&intent.quant))
-        .flatten()
-        .map(|set| format!("strata-{}.json", set.tag().to_lowercase()))
+    if intent.family == dsv41::FAMILY {
+        return dsv41::set(&intent.quant)
+            .map(|set| format!("strata-{}.json", set.tag().to_lowercase()));
+    }
+    if intent.family == crate::disk::qwen4::FAMILY {
+        return crate::disk::qwen4::set(&intent.quant)
+            .map(|set| format!("strata-{}.json", set.tag()));
+    }
+    None
 }
 
 fn context(value: &Value) -> Option<u32> {
@@ -319,7 +325,7 @@ fn context(value: &Value) -> Option<u32> {
     let indices: Vec<_> = args
         .iter()
         .enumerate()
-        .filter(|(_, arg)| arg.as_str() == Some("--max-context"))
+        .filter(|(_, arg)| matches!(arg.as_str(), Some("--max-context" | "--max-ctx")))
         .map(|(index, _)| index)
         .collect();
     if indices.len() != 1 {
@@ -1533,5 +1539,119 @@ sys.exit(spec.get('exit',0))
             .unwrap();
         assert_eq!(resolved["profileId"], returned[0]["profileId"]);
         assert!(fixture.state.processes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn qwen4_handoff_recognizes_config_file_and_model_name() {
+        assert_eq!(family_name("qwen4"), Some("qwen4-35b-a3b"));
+        let base_profile = ServiceProfile {
+            id: "p".into(),
+            name: "qwen4".into(),
+            base_url: "http://127.0.0.1:8080".into(),
+            install_dir: "/tmp/strata".into(),
+            python_path: String::new(),
+            config_path: String::new(),
+            managed: true,
+        };
+        for (quant, expected_file, expected_name) in [
+            (
+                "Compact",
+                "strata-qwen4-35b-a3b-compact.json",
+                "qwen4-35b-a3b-compact",
+            ),
+            (
+                "Balanced",
+                "strata-qwen4-35b-a3b-balanced.json",
+                "qwen4-35b-a3b-balanced",
+            ),
+            (
+                "Ultra",
+                "strata-qwen4-35b-a3b-ultra.json",
+                "qwen4-35b-a3b-ultra",
+            ),
+            (
+                "UD-Q4_K_XL",
+                "strata-qwen4-35b-a3b-ud-q4_k_xl.json",
+                "qwen4-35b-a3b-ud-q4_k_xl",
+            ),
+            (
+                "UD-IQ4_XS",
+                "strata-qwen4-35b-a3b-ud-iq4_xs.json",
+                "qwen4-35b-a3b-ud-iq4_xs",
+            ),
+            (
+                "UD-IQ3_XXS",
+                "strata-qwen4-35b-a3b-ud-iq3_xxs.json",
+                "qwen4-35b-a3b-ud-iq3_xxs",
+            ),
+        ] {
+            let intent = SetupIntent {
+                profile: base_profile.clone(),
+                family: "qwen4".into(),
+                quant: quant.into(),
+                context: 32768,
+                images: false,
+            };
+            assert_eq!(
+                expected_config_file(&intent).as_deref(),
+                Some(expected_file)
+            );
+            assert_eq!(expected_model_name(&intent).as_deref(), Some(expected_name));
+            // .strata builds emit --max-ctx, GGUF builds emit --max-context: both are compatible.
+            let ctx_flag = if quant.starts_with("UD-") {
+                "--max-context"
+            } else {
+                "--max-ctx"
+            };
+            let cfg = json!({
+                "model_name": expected_name,
+                "args": [ctx_flag, "32768"]
+            });
+            assert!(compatible(&cfg, &intent), "compatible failed for {quant}");
+        }
+
+        // End-to-end config lookup in a directory containing strata-qwen4-35b-a3b-compact.json.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("strata");
+        let tok = root.join("tokenizer");
+        fs::create_dir_all(&tok).unwrap();
+        for f in ["vocab.json", "merges.txt", "token_type.json"] {
+            fs::write(tok.join(f), b"{}").unwrap();
+        }
+        let model_file = root.join("Qwen4-35B-A3B-Compact.strata");
+        fs::write(&model_file, b"stub").unwrap();
+        let state = RuntimeState::open(temp.path().join("data")).unwrap();
+        let intent = SetupIntent {
+            profile: ServiceProfile {
+                install_dir: root.to_string_lossy().into(),
+                ..base_profile
+            },
+            family: "qwen4".into(),
+            quant: "Compact".into(),
+            context: 32768,
+            images: false,
+        };
+        // With upstream component:strata-q4-lite, handoff matches strata-qwen4-35b-a3b-compact.json
+        // and surfaces component_engine's existing shape-engine refusal (without modifying component_engine).
+        let cfg_path = root.join("strata-qwen4-35b-a3b-compact.json");
+        fs::write(
+            &cfg_path,
+            serde_json::to_vec(&json!({
+                "exe": "component:strata-q4-lite/strata-q4-lite",
+                "cwd": root,
+                "tokenizer": tok,
+                "model_name": "qwen4-35b-a3b-compact",
+                "args": ["--model", model_file, "--max-ctx", "32768"],
+                "port": 8080
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = find_and_register(&state, &intent, None).unwrap_err();
+        assert!(
+            err.2.contains("strata-q4-lite"),
+            "expected shape-engine refusal, got: {}",
+            err.2
+        );
     }
 }
