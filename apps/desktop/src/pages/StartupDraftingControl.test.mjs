@@ -12,8 +12,9 @@ const drafting = { exports: {} };
 vm.runInNewContext(compile('../../../../packages/core/src/drafting.ts'), { module: drafting, exports: drafting.exports, require: () => ({}) });
 const Segmented = props => jsx('segmented', props);
 const Dflash2Download = props => jsx('dflash2-download', props);
+const Dflash2CustomPack = props => jsx('dflash2-custom-pack', props);
 const control = { exports: {} };
-vm.runInNewContext(compile('./StartupDraftingControl.tsx'), { module: control, exports: control.exports, require: name => ({ '@strata-manager/core': drafting.exports, '../OfficialControls': { Segmented }, './Dflash2Download': { Dflash2Download }, 'react/jsx-runtime': { jsx, jsxs: jsx } })[name] ?? {} });
+vm.runInNewContext(compile('./StartupDraftingControl.tsx'), { module: control, exports: control.exports, require: name => ({ '@strata-manager/core': drafting.exports, '../OfficialControls': { Segmented }, './Dflash2Download': { Dflash2Download }, './Dflash2CustomPack': { Dflash2CustomPack }, 'react/jsx-runtime': { jsx, jsxs: jsx } })[name] ?? {} });
 const { StartupDraftingControl } = control.exports;
 const render = (config, extra = {}) => { const changes = []; const tree = StartupDraftingControl({ zh: true, config, disabled: false, showParameterNames: false, onChange: next => changes.push(JSON.parse(JSON.stringify(next))), ...extra }); return { tree, changes, segmented: nodes(tree).find(node => node.type === Segmented) }; };
 const mtpArgs = { args: ['--native', 'm.gguf', '--mtp', 'D:\\data\\mtp\\rt', '--spec'] };
@@ -96,4 +97,184 @@ test('a managed Qwen3.8 offers 「下载 DFlash2」; a start never downloads it 
   const unknownNamed57 = render({ ...qwen, parallel: 2, drafting: 'dflash2', exe: 'D:\\rx_workspace\\strata\\engine.exe' }, { engineVersion: '0.1.58', dflash2Served: true, profile });
   assert.equal(download(unknownNamed57.tree), undefined, 'Unknown backend conservatively treats 2+ requests as falling back to MTP');
   assert.match(text(unknownNamed57.tree), /并发 2 个请求：DFlash2 一次只服务一个请求，将改用 MTP/);
+});
+
+test('offers custom DFlash2 pack section whenever served and mode is auto or dflash2, without requiring managed profile', () => {
+  const qwen = { ...mtpArgs, model_name: 'qwen3.8-flash-next-iq3_s' };
+  const customPack = tree => nodes(tree).find(node => node.type === Dflash2CustomPack);
+
+  // Unmanaged / external profile still gets the custom pack section
+  const unmanaged = render(qwen, { engineVersion: '0.1.58', releaseVersion: '0.2.26', dflash2Served: true, profile: { id: 'p', managed: false, configPath: '/c.json' } });
+  assert.ok(customPack(unmanaged.tree), 'visible for unmanaged profile in auto mode');
+  assert.equal(customPack(unmanaged.tree).props.releaseVersion, '0.2.26');
+
+  // Also visible in explicit dflash2 mode even without a profile prop
+  const named = render({ ...qwen, drafting: 'dflash2' }, { engineVersion: '0.1.58', releaseVersion: '0.2.26', dflash2Served: true });
+  assert.ok(customPack(named.tree), 'visible in dflash2 mode');
+
+  // Hidden in mtp / off modes and when not served
+  assert.equal(customPack(render({ ...qwen, drafting: 'mtp' }, { engineVersion: '0.1.58', releaseVersion: '0.2.26', dflash2Served: true }).tree), undefined);
+  assert.equal(customPack(render({ ...qwen, drafting: 'off' }, { engineVersion: '0.1.58', releaseVersion: '0.2.26', dflash2Served: true }).tree), undefined);
+  assert.equal(customPack(render(qwen, { engineVersion: '0.1.55', releaseVersion: '0.2.26', dflash2Served: false }).tree), undefined);
+  assert.equal(customPack(render({ ...mtpArgs, model_name: 'qwen3.8-flash-next-coder-iq1_m' }, { engineVersion: '0.1.58', releaseVersion: '0.2.26', dflash2Served: true }).tree), undefined);
+});
+
+test('Dflash2CustomPack enforces Strata 0.2.26+ gate, exact copy, and clear action', () => {
+  const renderCustom = (props) => {
+    const states = [];
+    let stateIndex = 0;
+    const hooks = {
+      useState: initial => {
+        const idx = stateIndex++;
+        if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial;
+        return [states[idx], value => { states[idx] = typeof value === 'function' ? value(states[idx]) : value; }];
+      },
+      useRef: initial => ({ current: initial }),
+      useEffect: () => {},
+    };
+    const mod = { exports: {} };
+    const dummyIcon = name => p => jsx(name, p);
+    vm.runInNewContext(compile('./Dflash2CustomPack.tsx'), {
+      module: mod,
+      exports: mod.exports,
+      require: name => ({
+        react: hooks,
+        'lucide-react': { FolderOpen: dummyIcon('folder'), LoaderCircle: dummyIcon('loader'), X: dummyIcon('x') },
+        '@strata-manager/core': { ...drafting.exports, normalizeError: e => ({ message: String(e?.message ?? e) }) },
+        'react/jsx-runtime': { jsx, jsxs: jsx },
+      })[name] ?? {},
+    });
+    const changes = [];
+    const tree = mod.exports.Dflash2CustomPack({
+      zh: true,
+      config: { args: [], drafting: 'auto' },
+      engineVersion: '0.1.58',
+      releaseVersion: '0.2.26',
+      disabled: false,
+      onChange: next => changes.push(JSON.parse(JSON.stringify(next))),
+      ...props,
+    });
+    return { tree, changes };
+  };
+
+  // Exact zh / en copy and no third-party URLs
+  const zhView = renderCustom({});
+  const zhText = text(zhView.tree);
+  assert.match(zhText, /使用自己的 DFlash2 pack 文件/);
+  assert.match(zhText, /使用你自己提供的 DFlash2 草稿文件，不保证与所选主模型兼容。/);
+  assert.match(zhText, /选择 \.pack 文件…/);
+  assert.doesNotMatch(zhText, /https?:\/\//);
+  assert.equal(nodes(zhView.tree).find(n => n.props['data-testid'] === 'dflash2-custom-pack-choose').props.disabled, false);
+  assert.equal(nodes(zhView.tree).find(n => n.props['data-testid'] === 'dflash2-custom-pack-upgrade'), undefined);
+
+  const enView = renderCustom({ zh: false });
+  const enText = text(enView.tree);
+  assert.match(enText, /Use your own DFlash2 pack file/);
+  assert.match(enText, /Use a DFlash2 draft file you provide yourself; compatibility with the selected main model is not guaranteed\./);
+  assert.match(enText, /Choose \.pack file…/);
+
+  // Release < 0.2.26 or unknown disables controls and shows upgrade prompt
+  for (const rel of ['0.2.25', null, undefined]) {
+    const gated = renderCustom({ releaseVersion: rel });
+    assert.equal(nodes(gated.tree).find(n => n.props['data-testid'] === 'dflash2-custom-pack-choose').props.disabled, true);
+    assert.match(text(gated.tree), /需要更新上游 Strata 到 0\.2\.26 或更新版本/);
+    const gatedEn = renderCustom({ zh: false, releaseVersion: rel });
+    assert.match(text(gatedEn.tree), /Requires updating upstream Strata to 0\.2\.26 or newer/);
+  }
+
+  // Configured pack shows current path and Clear button removes pack without changing drafting
+  const configured = renderCustom({ config: { args: [], drafting: 'dflash2', dflash2: { pack: '/models/my.pack' } } });
+  assert.match(text(configured.tree), /\/models\/my\.pack/);
+  const clearBtn = nodes(configured.tree).find(n => n.props['data-testid'] === 'dflash2-custom-pack-clear');
+  assert.ok(clearBtn);
+  assert.equal(clearBtn.props.disabled, false);
+  clearBtn.props.onClick();
+  assert.deepEqual(configured.changes, [{ args: [], drafting: 'dflash2' }]);
+});
+
+test('Dflash2CustomPack validates chosen .pack via Rust check and updates config only when valid', async () => {
+  const runChooseScenario = async ({ selected, checkResult, engineVersion = '0.1.58', zh = true }) => {
+    const states = [];
+    let stateIndex = 0;
+    const refs = [];
+    let refIndex = 0;
+    const hooks = {
+      useState: initial => {
+        const idx = stateIndex++;
+        if (!(idx in states)) states[idx] = typeof initial === 'function' ? initial() : initial;
+        return [states[idx], value => { states[idx] = typeof value === 'function' ? value(states[idx]) : value; }];
+      },
+      useRef: initial => {
+        const idx = refIndex++;
+        if (!(idx in refs)) refs[idx] = { current: initial };
+        return refs[idx];
+      },
+      useEffect: () => {},
+    };
+    const dialogCalls = [];
+    const checkCalls = [];
+    const mod = { exports: {} };
+    const dummyIcon = name => p => jsx(name, p);
+    vm.runInNewContext(compile('./Dflash2CustomPack.tsx'), {
+      module: mod,
+      exports: mod.exports,
+      require: name => ({
+        react: hooks,
+        'lucide-react': { FolderOpen: dummyIcon('folder'), LoaderCircle: dummyIcon('loader'), X: dummyIcon('x') },
+        '@tauri-apps/plugin-dialog': { open: async opts => { dialogCalls.push(opts); return selected; } },
+        '@strata-manager/core': {
+          ...drafting.exports,
+          checkDflash2Pack: async p => { checkCalls.push(p); return checkResult; },
+          normalizeError: e => ({ message: String(e?.message ?? e) }),
+        },
+        'react/jsx-runtime': { jsx, jsxs: jsx },
+      })[name] ?? {},
+    });
+    const changes = [];
+    const props = {
+      zh,
+      config: { args: [], drafting: 'auto', draft_model: '/old/stale.pack', dflash2: { tap: 'block-input' } },
+      engineVersion,
+      releaseVersion: '0.2.26',
+      disabled: false,
+      onChange: next => changes.push(JSON.parse(JSON.stringify(next))),
+    };
+    const renderTree = () => {
+      stateIndex = 0;
+      refIndex = 0;
+      return mod.exports.Dflash2CustomPack(props);
+    };
+    const tree1 = renderTree();
+    const chooseBtn = nodes(tree1).find(n => n.props['data-testid'] === 'dflash2-custom-pack-choose');
+    chooseBtn.props.onClick();
+    await new Promise(resolve => setImmediate(resolve));
+    await new Promise(resolve => setImmediate(resolve));
+    const tree2 = renderTree();
+    return { tree: tree2, changes, dialogCalls, checkCalls };
+  };
+
+  // Valid pack: calls open with pack filter, validates, applies dflash2.pack + drafting:'dflash2' and drops draft_model
+  const valid = await runChooseScenario({
+    selected: '/raw/my.pack',
+    checkResult: { ok: true, path: '/canonical/my.pack', bytes: 2_000_000 },
+  });
+  assert.deepEqual(JSON.parse(JSON.stringify(valid.dialogCalls[0].filters)), [{ name: 'DFlash2 pack', extensions: ['pack'] }]);
+  assert.deepEqual(valid.checkCalls, ['/raw/my.pack']);
+  assert.deepEqual(valid.changes, [{
+    args: [],
+    drafting: 'dflash2',
+    dflash2: { tap: 'block-input', pack: '/canonical/my.pack' },
+  }]);
+  assert.equal(nodes(valid.tree).find(n => n.props['data-testid'] === 'dflash2-custom-pack-error'), undefined);
+
+  // Invalid pack: shows inline error and leaves config untouched
+  const invalid = await runChooseScenario({
+    selected: '/raw/bad.pack',
+    checkResult: { ok: false, error: 'badMagic' },
+    zh: false,
+  });
+  assert.equal(invalid.changes.length, 0);
+  const errNode = nodes(invalid.tree).find(n => n.props['data-testid'] === 'dflash2-custom-pack-error');
+  assert.ok(errNode);
+  assert.match(text(errNode), /DF2P/);
 });

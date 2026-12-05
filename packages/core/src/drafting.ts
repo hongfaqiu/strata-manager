@@ -24,6 +24,8 @@ export const MTP_SWITCH_SINCE = '0.1.46';
 export const DFLASH2_SINCE = '0.1.56';
 /** First engine where hand-selected DFlash2 (`"drafting": "dflash2"`) runs per-request slot drafts on non-Metal backends (Strata v0.2.11). */
 export const DFLASH2_NAMED_BATCH_SINCE = '0.1.57';
+/** First upstream Strata release that supports a user-supplied DFlash2 pack (`"dflash2": {"pack": "<path>"}`). */
+export const DFLASH2_CUSTOM_PACK_SINCE_RELEASE = '0.2.26';
 /** `drafting`: writes the key; `mtpSwitch`: only `"mtp": false`; `none`: too old; `unknown`: engine version not detected. */
 export type DraftingSupport = 'drafting' | 'mtpSwitch' | 'none' | 'unknown';
 export type DraftingBackend = 'cuda' | 'hip' | 'sycl' | 'metal' | 'unknown';
@@ -88,6 +90,13 @@ export function engineServesDflash2(engineVersion: string | null | undefined): b
   if (!engineVersion) return null;
   const since = compare(engineVersion, DFLASH2_SINCE);
   return since === null ? null : since >= 0;
+}
+
+/** Whether the upstream Strata release supports a user-supplied DFlash2 pack (0.2.26+); false when unknown or older. */
+export function releaseSupportsCustomDflash2Pack(releaseVersion: string | null | undefined): boolean {
+  if (!releaseVersion) return false;
+  const since = compare(releaseVersion, DFLASH2_CUSTOM_PACK_SINCE_RELEASE);
+  return since !== null && since >= 0;
 }
 
 const groupFlag = (g: readonly string[]): string => {
@@ -184,6 +193,113 @@ export function applyDrafting(config: JsonObject, mode: DraftingMode, engineVers
     if ('drafting' in next) next.drafting = mode;
   }
   return next;
+}
+
+/** The custom DFlash2 pack path named by the run config (`dflash2.pack`, shorthand `dflash2: "<path>"`, or `draft_model`), else null. */
+export function customDflash2PackOf(config: JsonObject | undefined | null): string | null {
+  if (!config) return null;
+  const block = config.dflash2;
+  let raw: unknown;
+  if (block && typeof block === 'object' && !Array.isArray(block)) {
+    raw = (block as JsonObject).pack;
+  } else if (typeof block === 'string') {
+    raw = block;
+  }
+  const primary = typeof raw === 'string' ? raw.trim() : '';
+  if (primary) return primary;
+  const fallback = typeof config.draft_model === 'string' ? config.draft_model.trim() : '';
+  return fallback || null;
+}
+
+/**
+ * Write a user-supplied DFlash2 pack path (`dflash2.pack`, preserving sibling keys on an existing `dflash2` object,
+ * promoting a string shorthand `dflash2` to an object, and clearing `draft_model` to avoid conflicts), and set
+ * `drafting` to `'dflash2'` via `applyDrafting`.
+ *
+ * Returns the original `config` reference unchanged when `packPath` is blank or when `applyDrafting` refuses `'dflash2'`
+ * for `engineVersion` (callers can check `next !== config`).
+ */
+export function applyCustomDflash2Pack(
+  config: JsonObject,
+  packPath: string,
+  engineVersion: string | null | undefined,
+): JsonObject {
+  const trimmed = packPath.trim();
+  if (!trimmed) return config;
+  const drafted = applyDrafting(config, 'dflash2', engineVersion);
+  if (drafted === config) return config;
+  const existing = drafted.dflash2;
+  const block: JsonObject = existing && typeof existing === 'object' && !Array.isArray(existing)
+    ? { ...(existing as JsonObject), pack: trimmed }
+    : { pack: trimmed };
+  const next: JsonObject = { ...drafted, dflash2: block };
+  delete next.draft_model;
+  return next;
+}
+
+/** Remove `dflash2.pack` (dropping `dflash2` when empty or a string shorthand) and `draft_model`; leaves `drafting` untouched. */
+export function clearCustomDflash2Pack(config: JsonObject): JsonObject {
+  const next: JsonObject = { ...config };
+  delete next.draft_model;
+  if (typeof next.dflash2 === 'string') {
+    delete next.dflash2;
+  } else if (next.dflash2 && typeof next.dflash2 === 'object' && !Array.isArray(next.dflash2)) {
+    const rest: JsonObject = { ...(next.dflash2 as JsonObject) };
+    delete rest.pack;
+    if (Object.keys(rest).length === 0) delete next.dflash2;
+    else next.dflash2 = rest;
+  }
+  return next;
+}
+
+export type CustomDflash2PackErrorKind =
+  | 'badMagic'
+  | 'unsupportedVersion'
+  | 'invalidIndex'
+  | 'truncated'
+  | 'unreadable';
+
+export interface CustomDflash2PackCheck {
+  ok: boolean;
+  path?: string | null;
+  bytes?: number | null;
+  error?: CustomDflash2PackErrorKind | null;
+  version?: number | null;
+  detail?: string | null;
+}
+
+/** Bilingual error copy for a failed custom DFlash2 pack validation; null when valid. */
+export function customDflash2PackErrorMessage(
+  check: CustomDflash2PackCheck,
+  zh: boolean,
+): string | null {
+  if (check.ok) return null;
+  switch (check.error) {
+    case 'badMagic':
+      return zh
+        ? '不是有效的 DFlash2 pack 文件（文件头魔数不是 DF2P）。'
+        : 'Not a valid DFlash2 pack file (file header magic is not DF2P).';
+    case 'unsupportedVersion':
+      return zh
+        ? `不支持的 DFlash2 pack 版本${check.version != null ? `（v${check.version}，需要 v1）` : '（需要 v1）'}。`
+        : `Unsupported DFlash2 pack version${check.version != null ? ` (v${check.version}, expected v1)` : ' (expected v1)'}.`;
+    case 'invalidIndex':
+      return zh
+        ? 'DFlash2 pack 索引无效或越界。'
+        : 'The DFlash2 pack index is invalid or out of bounds.';
+    case 'truncated':
+      return zh
+        ? 'DFlash2 pack 文件不完整、被截断或体积过小（需大于 1 MiB）。'
+        : 'The DFlash2 pack file is incomplete, truncated, or too small (must be larger than 1 MiB).';
+    case 'unreadable':
+      return zh
+        ? `无法读取所选的 DFlash2 pack 文件${check.detail ? `：${check.detail}` : ''}。`
+        : `Cannot read the selected DFlash2 pack file${check.detail ? `: ${check.detail}` : ''}.`;
+    default:
+      return zh
+        ? `DFlash2 pack 文件校验失败${check.detail ? `：${check.detail}` : ''}。`
+        : `Failed to validate the DFlash2 pack file${check.detail ? `: ${check.detail}` : ''}.`;
+  }
 }
 
 /** What actually ran, from the effective engine args: `--draft dflash2` → dflash2, `--mtp <dir>` → mtp, else off. */

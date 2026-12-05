@@ -1,6 +1,7 @@
 import type { DraftingMode, JsonObject, ServiceProfile } from '@strata-manager/core';
 import * as core from '@strata-manager/core';
 import { Segmented } from '../OfficialControls';
+import { Dflash2CustomPack } from './Dflash2CustomPack';
 import { Dflash2Download } from './Dflash2Download';
 import './startup-drafting.css';
 
@@ -10,6 +11,8 @@ interface Props {
   zh: boolean; config: JsonObject; disabled: boolean; showParameterNames: boolean;
   /** The engine version of this configuration's installation (BUILD.json), not the release; undefined while unknown. */
   engineVersion?: string | null;
+  /** The upstream Strata release version of this installation (e.g. "0.2.26"); undefined while unknown. */
+  releaseVersion?: string | null;
   /** Whether the engine serves DFlash2 (engine 0.1.56+, `core.engineServesDflash2`); otherwise DFlash2 stays hidden. */
   dflash2Served?: boolean | null;
   /** The managed configuration, for 「下载 DFlash2」; without it no download is offered. */
@@ -22,7 +25,7 @@ interface Props {
 }
 
 /** 预测（投机解码）: Auto / MTP / DFlash2 (engine 0.1.56+) / Off, written the way upstream v0.2.6 reads it for this engine version. */
-export function StartupDraftingControl({ zh, config, disabled, showParameterNames, engineVersion, dflash2Served, profile, mac, gpus, onChange }: Props) {
+export function StartupDraftingControl({ zh, config, disabled, showParameterNames, engineVersion, releaseVersion, dflash2Served, profile, mac, gpus, onChange }: Props) {
   const t = (cn: string, en: string) => (zh ? cn : en);
   const support = core.draftingSupport(engineVersion);
   const mode = core.draftingModeOf(config);
@@ -37,6 +40,7 @@ export function StartupDraftingControl({ zh, config, disabled, showParameterName
   const concurrencyNote = (mtpInstead || namedBatch) ? core.draftingConcurrencyNote(concurrency, zh) : null;
   const usesMtp = mode === 'mtp' || (mode === 'auto' && (!served || concurrency.blockedToMtp));
   const offerDownload = served && !mtpInstead && (mode === 'auto' || mode === 'dflash2') && !!profile?.managed;
+  const offerCustomPack = served && (mode === 'auto' || mode === 'dflash2');
   const noDraftLayer = usesMtp && !args.some(arg => arg === '--mtp' || arg.startsWith('--mtp='));
   const title = t('预测（投机解码）', 'Drafting (speculative decoding)');
   const note = support === 'drafting' ? t(`写入 "drafting"；关闭时 Strata 启动会去掉 --mtp / --spec-min-p / --batch-mtp。保存并重启后生效。`, `Writes "drafting"; Off makes Strata drop --mtp / --spec-min-p / --batch-mtp at start. Applies after save and restart.`)
@@ -53,6 +57,7 @@ export function StartupDraftingControl({ zh, config, disabled, showParameterName
     : <p className="startup-drafting-hint">{t('MTP 用草稿层一次预测多个词再由主模型校验，通常更快；“自动”按显卡与模型选择，“关”只用主模型逐词生成，便于对比或排查。', 'MTP drafts several tokens with a small layer and the main model checks them, usually faster. Auto picks by card and model; Off generates token by token with the main model only, for comparisons or troubleshooting.')}</p>}
     {concurrencyNote && <p className="startup-drafting-hint" role="status" data-testid="drafting-dflash2-parallel">{concurrencyNote}</p>}
     {offerDownload && profile && <Dflash2Download zh={zh} profile={profile} disabled={disabled}/>}
+    {offerCustomPack && <Dflash2CustomPack zh={zh} config={config} engineVersion={engineVersion} releaseVersion={releaseVersion} disabled={disabled} onChange={onChange}/>}
     <p className="startup-drafting-hint" data-support={support}>{note}</p>
     {noDraftLayer && support !== 'none' && <p className="startup-drafting-hint" role="status">{t('当前配置没有 MTP 草稿层（--mtp），自动 / MTP 实际不会启用预测。', 'This configuration has no MTP draft layer (--mtp), so Auto / MTP will not actually draft.')}</p>}
   </section>;

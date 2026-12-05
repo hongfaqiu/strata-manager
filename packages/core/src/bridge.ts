@@ -375,6 +375,8 @@ export const runtimeCpuCheck = (): Promise<RuntimeCpuCheck> => native('runtime_c
 export const dflash2Status = (profile: ServiceProfile): Promise<import('./drafting').Dflash2Status> => native('dflash2_status', { profile: normalizedProfile(profile) });
 /** Downloads the DFlash2 drafter as a task; progress lines are JSON in the task log. */
 export const fetchDflash2 = (profile: ServiceProfile): Promise<TaskStatus> => native('fetch_dflash2', { profile: normalizedProfile(profile) });
+/** Read-only DF2P v1 header and index bounds check of a user-supplied DFlash2 pack file. */
+export const checkDflash2Pack = (path: string): Promise<import('./drafting').CustomDflash2PackCheck> => native('check_dflash2_pack', { path });
 /** The drafter the running engine actually uses, from its verified command line. */
 export interface RunningDrafting { verified: boolean; drafter?: 'dflash2' | 'mtp' | 'off'; reason?: string }
 export const runningDrafting = (profileId: string): Promise<RunningDrafting> => native('running_drafting', { profileId });
