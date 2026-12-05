@@ -278,6 +278,7 @@ fn family_name(family: &str) -> Option<&'static str> {
         "qwen36" => Some("qwen3.6-35b-a3b"), // setup.py OWN_PATH_FAMILIES name
         "nvfp4" => Some(crate::disk::nvfp4::MODEL_NAME), // setup.py FAMILIES["nvfp4"]["name"]
         "qwen4" => Some(crate::disk::qwen4::UPSTREAM_FAMILY), // strata_control/qwen4_family.py FAMILY
+        "ling32" => Some(crate::disk::ling32::UPSTREAM_FAMILY), // strata_control/ling32_family.py FAMILY
         // Manager's ORCA.md import (orca_import.rs), not a setup.py family.
         "orca" => Some("orcarouter-qwen3.8-flash-next-uncensored"),
         _ => None,
@@ -317,15 +318,21 @@ fn expected_config_file(intent: &SetupIntent) -> Option<String> {
         return crate::disk::qwen4::set(&intent.quant)
             .map(|set| format!("strata-{}.json", set.tag()));
     }
+    if intent.family == crate::disk::ling32::FAMILY {
+        return crate::disk::ling32::set(&intent.quant)
+            .map(|set| format!("strata-{}.json", set.tag()));
+    }
     None
 }
 
 fn context(value: &Value) -> Option<u32> {
     let args = value.get("args")?.as_array()?;
+    // Most families write `--max-context`; Ling-3.2-Air writes `--ctx` (`ling32_engine_args`).
+    // Keep the single-and-unique rule across both flags.
     let indices: Vec<_> = args
         .iter()
         .enumerate()
-        .filter(|(_, arg)| arg.as_str() == Some("--max-context"))
+        .filter(|(_, arg)| matches!(arg.as_str(), Some("--max-context" | "--ctx")))
         .map(|(index, _)| index)
         .collect();
     if indices.len() != 1 {
@@ -1646,6 +1653,100 @@ sys.exit(spec.get('exit',0))
         assert!(
             err.2.contains("strata-q4-lite"),
             "expected shape-engine refusal, got: {}",
+            err.2
+        );
+    }
+
+    #[test]
+    fn ling32_handoff_recognizes_config_file_model_name_and_ctx_flag() {
+        assert_eq!(family_name("ling32"), Some("ling-3.2-air"));
+        let base_profile = ServiceProfile {
+            id: "p".into(),
+            name: "ling32".into(),
+            base_url: "http://127.0.0.1:8080".into(),
+            install_dir: "/tmp/strata".into(),
+            python_path: String::new(),
+            config_path: String::new(),
+            managed: true,
+        };
+        let intent = SetupIntent {
+            profile: base_profile.clone(),
+            family: "ling32".into(),
+            quant: "SQ-96".into(),
+            context: 131072,
+            images: false,
+        };
+        assert_eq!(
+            expected_config_file(&intent).as_deref(),
+            Some("strata-ling-3.2-air-sq-96.json")
+        );
+        assert_eq!(
+            expected_model_name(&intent).as_deref(),
+            Some("ling-3.2-air-sq-96")
+        );
+
+        // Upstream ling32_engine_args writes `--ctx <n>` (not `--max-context`).
+        let cfg = json!({
+            "model_name": "ling-3.2-air-sq-96",
+            "args": ["--ctx", "131072", "--chunk", "2048"]
+        });
+        assert_eq!(context(&cfg), Some(131072));
+        assert!(compatible(&cfg, &intent));
+
+        // Duplicate `--ctx` or mixed `--ctx` + `--max-context` must be rejected (exactly-one rule).
+        assert_eq!(
+            context(&json!({ "args": ["--ctx", "131072", "--ctx", "32768"] })),
+            None
+        );
+        assert_eq!(
+            context(&json!({ "args": ["--ctx", "131072", "--max-context", "131072"] })),
+            None
+        );
+        let wrong_ctx = json!({
+            "model_name": "ling-3.2-air-sq-96",
+            "args": ["--ctx", "32768"]
+        });
+        assert!(!compatible(&wrong_ctx, &intent));
+
+        // End-to-end config lookup in a directory containing strata-ling-3.2-air-sq-96.json.
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("strata");
+        let tok = root.join("tokenizer");
+        fs::create_dir_all(&tok).unwrap();
+        for f in ["vocab.json", "merges.txt", "token_type.json"] {
+            fs::write(tok.join(f), b"{}").unwrap();
+        }
+        let model_file = root.join("Ling-3.2-Air-SQ-96.strata");
+        fs::write(&model_file, b"stub").unwrap();
+        let state = RuntimeState::open(temp.path().join("data")).unwrap();
+        let intent = SetupIntent {
+            profile: ServiceProfile {
+                install_dir: root.to_string_lossy().into(),
+                ..base_profile
+            },
+            family: "ling32".into(),
+            quant: "SQ-96".into(),
+            context: 131072,
+            images: false,
+        };
+        let cfg_path = root.join("strata-ling-3.2-air-sq-96.json");
+        fs::write(
+            &cfg_path,
+            serde_json::to_vec(&json!({
+                "exe": "component:strata-ling32/strata-ling32",
+                "cwd": root,
+                "tokenizer": tok,
+                "model_name": "ling-3.2-air-sq-96",
+                "args": ["--model", model_file, "--ctx", "131072"],
+                "port": 8080
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let err = find_and_register(&state, &intent, None).unwrap_err();
+        assert!(
+            err.2.contains("strata-ling32"),
+            "expected component engine refusal, got: {}",
             err.2
         );
     }

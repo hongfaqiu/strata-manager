@@ -3885,6 +3885,16 @@ pub(crate) fn qwen4_release_refusal(release: Option<&str>) -> Option<String> {
     ))
 }
 
+pub(crate) fn ling32_release_refusal(release: Option<&str>) -> Option<String> {
+    if engine_version_at_least(release, &disk::ling32::MIN_RELEASE) {
+        return None;
+    }
+    let current = release.unwrap_or("未知 / unknown");
+    Some(format!(
+        "Ling-3.2-Air 需要 Strata 0.2.25 或更新版本（当前：{current}）；请先更新 Strata / Ling-3.2-Air needs Strata 0.2.25 or newer (current: {current}); update Strata first"
+    ))
+}
+
 pub(crate) fn engine_version_at_least(version: Option<&str>, need: &[u32]) -> bool {
     let Some(version) = version else {
         return false;
@@ -4037,6 +4047,18 @@ fn run_setup_with_preflight_options(
         if images {
             return Err(
                 "Qwen4-35B-A3B 暂不支持图像 / Qwen4-35B-A3B does not support images yet".into(),
+            );
+        }
+    }
+    if model == disk::ling32::FAMILY {
+        let release =
+            discovery::release_version(&root, discovery::runtime_version(&root, None).as_deref());
+        if let Some(refusal) = ling32_release_refusal(release.as_deref()) {
+            return Err(refusal);
+        }
+        if images {
+            return Err(
+                "Ling-3.2-Air 暂不支持在 Manager 内启用图像 / Ling-3.2-Air does not support enabling images in Manager yet".into(),
             );
         }
     }
@@ -5302,5 +5324,15 @@ ThreadingHTTPServer((a.host,a.port),Handler).serve_forever()
         assert!(older.contains("0.2.25") && older.contains("0.2.26"));
         assert!(qwen4_release_refusal(Some("0.2.26")).is_none());
         assert!(qwen4_release_refusal(Some("v0.2.27")).is_none());
+    }
+
+    #[test]
+    fn ling32_release_version_gate_requires_0_2_25() {
+        let missing = ling32_release_refusal(None).unwrap();
+        assert!(missing.contains("0.2.25") && missing.contains("Ling-3.2-Air"));
+        let older = ling32_release_refusal(Some("0.2.24")).unwrap();
+        assert!(older.contains("0.2.24") && older.contains("0.2.25"));
+        assert!(ling32_release_refusal(Some("0.2.25")).is_none());
+        assert!(ling32_release_refusal(Some("v0.2.27")).is_none());
     }
 }

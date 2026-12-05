@@ -29,6 +29,7 @@ export interface CatalogCopy {
   pipelineNote: string; projectorNote: string; controlVectorNote: string;
   diskTitle: string; diskExtra: (worst: number, best: number) => string; diskParts: (files: number, pack: number, mtp: number) => string; diskReuse: (official: number) => string;
   macUnslothInstaller: string;
+  macLing32: string;
   colModel: string; colSpeed: string;
   stats: (downloads: number, likes: number) => string;
 }
@@ -94,6 +95,7 @@ const zh: CatalogCopy = {
   diskParts: (files, pack, mtp) => `社区版装在独立的数据目录（不动官方安装）：模型文件 ${files} GB + 独立打包 ${pack} GB + MTP 草稿层最多 ${mtp} GB（已有则复用）。`,
   diskReuse: official => `其中 ${official} GB 与官方分片逐字节相同：本机已下载官方版时，校验 SHA-256 后以硬链接复用，不再下载、也不额外占用（跨磁盘时改为本地复制）。`,
   macUnslothInstaller: 'Mac 暂不可用：上游 Mac 安装器只接受 Qwen3.8-Flash-Next（--family qwen）的 Q2_0 / IQ3_XXS / IQ3_S，Unsloth 的多分片文件目前要用 ./setup.sh 重新打包，应用里无法安装（MAC.md）。',
+  macLing32: 'Ling-3.2-Air 在 Mac 暂不可用：Manager 的 Mac 流程目前固定使用 0.1.47 引擎、未接入 shape 引擎（strata-ling32）安装；上游 Metal 引擎建议 ≥120 GiB 统一内存。',
   colModel: '模型与量化', colSpeed: '速度（估算）',
   stats: (downloads, likes) => `${k(downloads)} 次下载 · ${k(likes)} 赞`,
 };
@@ -157,6 +159,7 @@ const en: CatalogCopy = {
   diskParts: (files, pack, mtp) => `Community builds go into their own data folder (the official install is untouched): model files ${files} GB + a separate pack ${pack} GB + the MTP draft layer up to ${mtp} GB (reused when present).`,
   diskReuse: official => `${official} GB of that is byte-identical to official shards: when the official build is already downloaded, it is reused through a hard link after a SHA-256 check, with no download and no extra disk (a local copy across drives).`,
   macUnslothInstaller: 'Not available on Mac yet: the upstream Mac installer takes only Qwen3.8-Flash-Next (--family qwen) at Q2_0 / IQ3_XXS / IQ3_S; Unsloth’s many-shard files need the ./setup.sh repack for now, so the app cannot install them (MAC.md).',
+  macLing32: 'Ling-3.2-Air is not available on Mac in Manager yet: Manager’s Mac flow currently pins engine 0.1.47 and does not install shape engines (strata-ling32); upstream’s Metal engine recommends ≥120 GiB of unified memory.',
   colModel: 'Model and quantization', colSpeed: 'Speed (est.)',
   stats: (downloads, likes) => `${k(downloads)} downloads · ${k(likes)} likes`,
 };

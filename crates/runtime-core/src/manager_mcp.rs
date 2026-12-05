@@ -61,8 +61,8 @@ pub fn tool_definitions() -> Vec<Value> {
         let input = match *name {
             "strata_logs" => schema(json!({"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}), &[]),
             "strata_install" => schema(json!({
-                "family":{"type":"string","enum":["qwen","swift","coder","unsloth","qwen36","deepseek41","nvfp4","qwen4"]},
-                "quant":{"type":"string","enum":["Q2_0","IQ2_XS","IQ3_XXS","IQ3_S","IQ1_M","UD-IQ3_XXS","UD-IQ4_XS","UD-Q4_K_XL","UD-Q5_K_XL","UD-Q6_K_XL","Q8_0","IST-DAS-2.00bpw","IST-DAS-1.75bpw","IST-DAS-2.25bpw","NVFP4","NVFP4-NVIDIA","NVFP4-QAD","Compact","Balanced","Ultra"]},
+                "family":{"type":"string","enum":["qwen","swift","coder","unsloth","qwen36","deepseek41","nvfp4","qwen4","ling32"]},
+                "quant":{"type":"string","enum":["Q2_0","IQ2_XS","IQ3_XXS","IQ3_S","IQ1_M","UD-IQ3_XXS","UD-IQ4_XS","UD-Q4_K_XL","UD-Q5_K_XL","UD-Q6_K_XL","Q8_0","IST-DAS-2.00bpw","IST-DAS-1.75bpw","IST-DAS-2.25bpw","NVFP4","NVFP4-NVIDIA","NVFP4-QAD","Compact","Balanced","Ultra","SQ-96"]},
                 "context":{"type":"integer","minimum":512,"maximum":1048576,"default":8192},
                 "images":{"type":"boolean","default":false},
                 "confirm":{"type":"boolean","default":false}
@@ -158,8 +158,15 @@ impl InstallArguments {
             "nvfp4" => crate::disk::nvfp4::set(&self.quant).is_some(),
             // Qwen4-35B-A3B (Strata 0.2.26+, experimental; vision off in Manager).
             "qwen4" => crate::disk::qwen4::set(&self.quant).is_some() && !self.images,
+            // inclusionAI Ling-3.2-Air (Strata 0.2.25+, experimental; vision off in Manager).
+            "ling32" => crate::disk::ling32::set(&self.quant).is_some() && !self.images,
             _ => false,
         };
+        if self.family == crate::disk::ling32::FAMILY && self.images {
+            return Err(
+                "Ling-3.2-Air 暂不支持在 Manager 内启用图像 / Ling-3.2-Air does not support enabling images in Manager yet".into(),
+            );
+        }
         if !supported || !(512..=1_048_576).contains(&self.context) {
             return Err(
                 "安装参数无效；请使用已支持的 family / quant 和 512–1048576 context".into(),
@@ -505,6 +512,51 @@ mod tests {
         let invalid: InstallArguments = arguments(json!({
             "family": "qwen4",
             "quant": "IQ3_S"
+        }))
+        .unwrap();
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn ling32_mcp_install_schema_and_validation() {
+        let defs = tool_definitions();
+        let install = defs
+            .iter()
+            .find(|tool| tool["name"] == "strata_install")
+            .unwrap();
+        let families = install["inputSchema"]["properties"]["family"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(families.iter().any(|v| v == "ling32"));
+        let quants = install["inputSchema"]["properties"]["quant"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(quants.iter().any(|v| v == "SQ-96"));
+
+        let ok: InstallArguments = arguments(json!({
+            "family": "ling32",
+            "quant": "SQ-96",
+            "context": 131072,
+            "images": false
+        }))
+        .unwrap();
+        assert!(ok.validate().is_ok());
+
+        let with_images: InstallArguments = arguments(json!({
+            "family": "ling32",
+            "quant": "SQ-96",
+            "images": true
+        }))
+        .unwrap();
+        let err = with_images.validate().unwrap_err();
+        assert!(
+            err.contains("Ling-3.2-Air") && err.contains("图像") && err.contains("images"),
+            "unexpected images refusal: {err}"
+        );
+
+        let invalid: InstallArguments = arguments(json!({
+            "family": "ling32",
+            "quant": "Compact"
         }))
         .unwrap();
         assert!(invalid.validate().is_err());

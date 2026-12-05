@@ -32,6 +32,8 @@ export const SETUP_FAMILY_QUANTS: Record<string, readonly string[]> = {
   nvfp4: ['NVFP4', 'NVFP4-NVIDIA', 'NVFP4-QAD'],
   // Qwen4-35B-A3B (Strata 0.2.26+, upstream --family qwen4-35b-a3b): .strata builds + Unsloth UD GGUFs.
   qwen4: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS'],
+  // inclusionAI Ling-3.2-Air (Strata 0.2.25+, upstream --family ling-3.2-air): SQ-96 .strata + MTP.
+  ling32: ['SQ-96'],
 };
 export const setupSupports = (family: string, quant: string) => !!SETUP_FAMILY_QUANTS[family]?.includes(quant);
 

@@ -76,23 +76,26 @@ pub fn setup_supports(family: &str, quant: &str) -> bool {
         "nvfp4" => crate::disk::nvfp4::set(quant).is_some(),
         // Strata 0.2.26+ Qwen4-35B-A3B (upstream --family qwen4-35b-a3b): .strata builds + Unsloth UD GGUFs.
         "qwen4" => crate::disk::qwen4::set(quant).is_some(),
+        // Strata 0.2.25+ inclusionAI Ling-3.2-Air (upstream --family ling-3.2-air): SQ-96 .strata + MTP.
+        "ling32" => crate::disk::ling32::set(quant).is_some(),
         _ => false,
     }
 }
 
 /// Map Manager's internal family id to the `--family` argument upstream `setup.py` expects.
-/// Qwen4-35B-A3B uses `qwen4` internally, while upstream `strata_control/qwen4_family.py` expects `qwen4-35b-a3b`.
+/// Qwen4-35B-A3B uses `qwen4` internally (`qwen4-35b-a3b` upstream); Ling-3.2-Air uses `ling32` (`ling-3.2-air` upstream).
 pub fn setup_cli_family(family: &str) -> &str {
     match family {
         "qwen4" => crate::disk::qwen4::UPSTREAM_FAMILY,
+        "ling32" => crate::disk::ling32::UPSTREAM_FAMILY,
         other => other,
     }
 }
 
-const FAMILIES: [&str; 7] = [
-    "qwen", "swift", "coder", "unsloth", "qwen36", "gyro", "qwen4",
+const FAMILIES: [&str; 8] = [
+    "qwen", "swift", "coder", "unsloth", "qwen36", "gyro", "qwen4", "ling32",
 ];
-const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA），以及 Qwen4-35B-A3B 的 Compact、Balanced、Ultra（.strata）与 Unsloth UD-Q4_K_XL、UD-IQ4_XS、UD-IQ3_XXS（Strata 0.2.26+；上游 setup.py #444）";
+const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA），Qwen4-35B-A3B 的 Compact、Balanced、Ultra（.strata）与 Unsloth UD-Q4_K_XL、UD-IQ4_XS、UD-IQ3_XXS（Strata 0.2.26+），以及 inclusionAI Ling-3.2-Air 的 SQ-96（.strata，Strata 0.2.25+；上游 setup.py #444）";
 const MAX_ENTRIES: usize = 4096;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -2244,5 +2247,24 @@ mod tests {
         assert_eq!(setup_cli_family("qwen4"), "qwen4-35b-a3b");
         assert_eq!(setup_cli_family("qwen"), "qwen");
         assert_eq!(setup_cli_family("deepseek41"), "deepseek41");
+    }
+
+    #[test]
+    fn ling32_setup_supports_and_cli_family_mapping() {
+        assert!(setup_supports("ling32", "SQ-96"));
+        assert!(!setup_supports("ling32", "Compact"));
+        assert!(!setup_supports("ling32", "IQ3_S"));
+        let (tag, names, bytes, ram) = disk::model_spec("ling32", "SQ-96").unwrap();
+        assert_eq!(tag, "ling-3.2-air-sq-96");
+        assert_eq!(
+            names,
+            vec![
+                "Ling-3.2-Air-SQ-96.strata".to_owned(),
+                "Ling-3.2-Air-MTP.strata".to_owned(),
+            ]
+        );
+        assert_eq!(bytes, 86_845_456_384 + 990_724_096);
+        assert_eq!(ram, 16.0);
+        assert_eq!(setup_cli_family("ling32"), "ling-3.2-air");
     }
 }
