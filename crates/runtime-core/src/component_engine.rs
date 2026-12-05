@@ -7,6 +7,14 @@
 //!
 //! Layout (`components_dir()`):
 //! `<components>/engine/<version>-<platform>-<backend>/engine-component.json` + the entrypoint.
+//!
+//! Shape engine layout (upstream 0.2.27+):
+//! `<components>/shapes/<shape>/engine/<version>-<platform>-<backend>[-<variant>]/engine-component.json`
+//! beside the entrypoint and sibling program files, with optional rollback pin in
+//! `<components>/shapes/<shape>/.updates/state.json` (`engine.pinned`).
+//! Manager only resolves already-installed shape engine packages (currently `strata-q4-lite`)
+//! read-only and never downloads or installs them; real-model launch is not yet verified on
+//! real hardware（可解析已安装的 shape 引擎组件；真实模型启动尚未在真机验证）.
 
 use serde_json::Value;
 use std::fs;
@@ -14,6 +22,8 @@ use std::path::{Path, PathBuf};
 
 pub const REFERENCE_PREFIX: &str = "component:";
 const COMPONENT_ID: &str = "strata-engine";
+const SHAPE_Q4_LITE_ID: &str = "strata-q4-lite";
+const SHAPE_Q4_LITE_NAME: &str = "q4_lite";
 const MANIFEST: &str = "engine-component.json";
 const MAX_PACKAGES: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
@@ -97,7 +107,133 @@ fn plain_relative(path: &str) -> bool {
         && !path.split(['/', '\\']).any(|part| part == "..")
 }
 
+/// Upstream shape name grammar (`shape_engine.py`): `[a-z][a-z0-9_]{1,21}[a-z0-9]`, no `"__"`.
+fn is_valid_shape_name(shape: &str) -> bool {
+    let bytes = shape.as_bytes();
+    if !(3..=23).contains(&bytes.len()) || shape.contains("__") {
+        return false;
+    }
+    bytes[0].is_ascii_lowercase()
+        && (bytes[bytes.len() - 1].is_ascii_lowercase() || bytes[bytes.len() - 1].is_ascii_digit())
+        && bytes[1..bytes.len() - 1]
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+fn component_id_for_shape(shape: &str) -> Option<String> {
+    is_valid_shape_name(shape).then(|| format!("strata-{}", shape.replace('_', "-")))
+}
+
+/// Upstream sibling program name grammar: `[A-Za-z0-9][A-Za-z0-9._-]{0,62}` (trailing `.exe`
+/// stripped, no path separators or `..`).
+fn parse_program_name(raw: &str) -> Option<String> {
+    if raw.is_empty() || !raw.is_ascii() || raw.contains(['/', '\\', '\0']) || raw.contains("..") {
+        return None;
+    }
+    let stripped = if raw.len() >= 4 && raw[raw.len() - 4..].eq_ignore_ascii_case(".exe") {
+        &raw[..raw.len() - 4]
+    } else {
+        raw
+    };
+    let bytes = stripped.as_bytes();
+    if bytes.is_empty() || bytes.len() > 63 || !bytes[0].is_ascii_alphanumeric() {
+        return None;
+    }
+    if !bytes[1..]
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return None;
+    }
+    Some(stripped.to_owned())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ComponentTarget {
+    Engine,
+    Shape {
+        component_id: &'static str,
+        shape: &'static str,
+        program: Option<String>,
+    },
+}
+
+fn parse_target(reference: &str) -> Result<ComponentTarget, String> {
+    let name = reference
+        .strip_prefix(REFERENCE_PREFIX)
+        .unwrap_or(reference);
+    if name.is_empty() || name == COMPONENT_ID {
+        return Ok(ComponentTarget::Engine);
+    }
+    if name == SHAPE_Q4_LITE_ID {
+        return Ok(ComponentTarget::Shape {
+            component_id: SHAPE_Q4_LITE_ID,
+            shape: SHAPE_Q4_LITE_NAME,
+            program: None,
+        });
+    }
+    if let Some(raw_program) = name.strip_prefix("strata-q4-lite/") {
+        let program = parse_program_name(raw_program).ok_or_else(|| {
+            format!(
+                "运行配置引用的 shape 引擎组件（component:{name}）程序名无效（仅允许包目录内的普通程序名，不得含路径或 ..）"
+            )
+        })?;
+        return Ok(ComponentTarget::Shape {
+            component_id: SHAPE_Q4_LITE_ID,
+            shape: SHAPE_Q4_LITE_NAME,
+            program: Some(program),
+        });
+    }
+    Err(unsupported_component_reason(name)
+        .unwrap_or_else(|| format!("运行配置引用了未知组件 {name}")))
+}
+
+enum RegularFileError {
+    Missing,
+    Symlink,
+    NotFile,
+}
+
+fn check_regular_file_no_symlink(base: &Path, rel: &str) -> Result<PathBuf, RegularFileError> {
+    let mut current = base.to_path_buf();
+    let parts: Vec<&str> = rel.split(['/', '\\']).filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() {
+        return Err(RegularFileError::Missing);
+    }
+    for (idx, part) in parts.iter().enumerate() {
+        current.push(part);
+        let meta = match fs::symlink_metadata(&current) {
+            Ok(meta) => meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(RegularFileError::Missing);
+            }
+            Err(_) => return Err(RegularFileError::NotFile),
+        };
+        if meta.file_type().is_symlink() {
+            return Err(RegularFileError::Symlink);
+        }
+        let is_last = idx + 1 == parts.len();
+        if is_last {
+            if !meta.is_file() {
+                return Err(RegularFileError::NotFile);
+            }
+        } else if !meta.is_dir() {
+            return Err(RegularFileError::NotFile);
+        }
+    }
+    Ok(current)
+}
+
 fn read_package(folder: &Path, platform: &str) -> Result<ComponentEngine, String> {
+    read_package_for(folder, platform, COMPONENT_ID, None)
+}
+
+fn read_package_for(
+    folder: &Path,
+    platform: &str,
+    expected_id: &str,
+    expected_shape: Option<&str>,
+) -> Result<ComponentEngine, String> {
     let path = folder.join(MANIFEST);
     let meta = fs::symlink_metadata(&path).map_err(|_| format!("{MANIFEST} 缺失"))?;
     if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
@@ -106,9 +242,6 @@ fn read_package(folder: &Path, platform: &str) -> Result<ComponentEngine, String
     let text = fs::read_to_string(&path).map_err(|_| format!("{MANIFEST} 无法读取"))?;
     let value: Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
         .map_err(|_| format!("{MANIFEST} 不是有效的 JSON"))?;
-    if value["id"].as_str() != Some(COMPONENT_ID) {
-        return Err(format!("{MANIFEST} 不是引擎组件"));
-    }
     let field = |key: &str| {
         value[key]
             .as_str()
@@ -116,6 +249,28 @@ fn read_package(folder: &Path, platform: &str) -> Result<ComponentEngine, String
             .map(str::to_owned)
             .ok_or_else(|| format!("{MANIFEST} 缺少 {key}"))
     };
+    if let Some(shape) = expected_shape {
+        if value["id"].as_str() != Some(expected_id) {
+            return Err(format!("{MANIFEST} 的 id 不是 {expected_id}"));
+        }
+        let manifest_name = match value.get("name") {
+            None | Some(Value::Null) => Some(expected_id),
+            Some(v) => v.as_str(),
+        };
+        if manifest_name != Some(expected_id) {
+            return Err(format!("{MANIFEST} 的 name 不是 {expected_id}"));
+        }
+        let manifest_shape = field("shape")?;
+        if component_id_for_shape(&manifest_shape).as_deref() != Some(expected_id)
+            || manifest_shape != shape
+        {
+            return Err(format!(
+                "{MANIFEST} 的 shape（{manifest_shape}）与组件 {expected_id} 不匹配"
+            ));
+        }
+    } else if value["id"].as_str() != Some(expected_id) {
+        return Err(format!("{MANIFEST} 不是引擎组件"));
+    }
     let version = field("version")?;
     let package_platform = field("platform")?;
     let backend = field("backend")?;
@@ -128,12 +283,34 @@ fn read_package(folder: &Path, platform: &str) -> Result<ComponentEngine, String
     if !plain_relative(&entrypoint) {
         return Err(format!("{MANIFEST} 的 entrypoint 无效"));
     }
-    let exe = folder.join(&entrypoint);
-    if !exe.is_file() {
-        return Err(format!(
-            "{version} {package_platform}-{backend} 缺少引擎文件 {entrypoint}"
-        ));
-    }
+    let exe = if expected_shape.is_some() {
+        match check_regular_file_no_symlink(folder, &entrypoint) {
+            Ok(exe) => exe,
+            Err(RegularFileError::Missing) => {
+                return Err(format!(
+                    "{version} {package_platform}-{backend} 缺少引擎文件 {entrypoint}"
+                ));
+            }
+            Err(RegularFileError::Symlink) => {
+                return Err(format!(
+                    "{version} {package_platform}-{backend} 的入口文件 {entrypoint} 是符号链接，已拒绝"
+                ));
+            }
+            Err(RegularFileError::NotFile) => {
+                return Err(format!(
+                    "{version} {package_platform}-{backend} 的入口文件 {entrypoint} 不是普通文件"
+                ));
+            }
+        }
+    } else {
+        let exe = folder.join(&entrypoint);
+        if !exe.is_file() {
+            return Err(format!(
+                "{version} {package_platform}-{backend} 缺少引擎文件 {entrypoint}"
+            ));
+        }
+        exe
+    };
     Ok(ComponentEngine {
         exe,
         version,
@@ -157,21 +334,161 @@ fn version_order(value: &str) -> Vec<u64> {
         .collect()
 }
 
-/// The engine a `component:strata-engine` reference names on this PC, or why none fits.
-/// Like upstream it prefers a rollback pin, else the newest version; `backend` (the run
-/// config's own `backend`, e.g. `hip`) narrows the choice. GPU detection and the full
-/// SHA-256 check stay with upstream's server, which does them when it starts the engine.
+fn shape_missing_reason(component_id: &str, detail: &str) -> String {
+    format!(
+        "配置使用上游 shape 引擎组件（component:{component_id}），但没找到本机可用的引擎包（{detail}）；Manager 不下载 shape 引擎，请先用上游 Strata 应用或官方终端安装该模型/引擎后再试（Manager 仅可解析已安装的 shape 引擎组件，真实模型启动尚未在真机验证）"
+    )
+}
+
+fn resolve_shape_in(
+    components: &Path,
+    component_id: &str,
+    shape: &str,
+    program: Option<&str>,
+    backend: Option<&str>,
+    platform: &str,
+) -> Result<ComponentEngine, String> {
+    let shapes_dir = components.join("shapes");
+    let shape_root = shapes_dir.join(shape);
+    let engine_dir = shape_root.join("engine");
+    for dir in [&shapes_dir, &shape_root, &engine_dir] {
+        match fs::symlink_metadata(dir) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err(format!(
+                        "配置使用上游 shape 引擎组件（component:{component_id}），但目录 {} 是符号链接，Manager 拒绝通过符号链接目录加载 shape 引擎",
+                        dir.display()
+                    ));
+                }
+                if !meta.is_dir() {
+                    return Err(shape_missing_reason(
+                        component_id,
+                        &format!("组件目录 {} 不是有效目录", dir.display()),
+                    ));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(shape_missing_reason(
+                    component_id,
+                    &format!("组件目录 {} 里没有引擎包", engine_dir.display()),
+                ));
+            }
+            Err(_) => {
+                return Err(shape_missing_reason(
+                    component_id,
+                    &format!("无法读取组件目录 {}", dir.display()),
+                ));
+            }
+        }
+    }
+    let Ok(entries) = fs::read_dir(&engine_dir) else {
+        return Err(shape_missing_reason(
+            component_id,
+            &format!("组件目录 {} 里没有引擎包", engine_dir.display()),
+        ));
+    };
+    let mut dirs: Vec<PathBuf> = entries
+        .flatten()
+        .filter(|entry| !entry.file_name().to_string_lossy().starts_with('.'))
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir() && !path.is_symlink())
+        .collect();
+    dirs.sort();
+    dirs.truncate(MAX_PACKAGES);
+    let mut usable = Vec::new();
+    let mut reasons = Vec::new();
+    for dir in &dirs {
+        match read_package_for(dir, platform, component_id, Some(shape)) {
+            Ok(engine) if backend.is_some_and(|wanted| wanted != engine.backend) => {
+                reasons.push(format!(
+                    "{} 是 {} 引擎，配置要求 {}",
+                    engine.version,
+                    engine.backend,
+                    backend.unwrap_or_default()
+                ));
+            }
+            Ok(engine) => usable.push((dir.clone(), engine)),
+            Err(reason) => reasons.push(reason),
+        }
+    }
+    let chosen = pinned_folder(&shape_root)
+        .and_then(|pin| {
+            usable
+                .iter()
+                .find(|(dir, _)| dir.file_name().is_some_and(|n| n.to_string_lossy() == pin))
+                .cloned()
+        })
+        .or_else(|| {
+            usable
+                .into_iter()
+                .max_by(|(_, a), (_, b)| version_order(&a.version).cmp(&version_order(&b.version)))
+        });
+    let Some((pkg_dir, mut engine)) = chosen else {
+        let detail = if reasons.is_empty() {
+            format!("组件目录 {} 里没有引擎包", engine_dir.display())
+        } else {
+            format!("{}：{}", engine_dir.display(), reasons.join("；"))
+        };
+        return Err(shape_missing_reason(component_id, &detail));
+    };
+    if let Some(prog_name) = program {
+        let prog_file = if platform.starts_with("windows-") {
+            format!("{prog_name}.exe")
+        } else {
+            prog_name.to_owned()
+        };
+        match check_regular_file_no_symlink(&pkg_dir, &prog_file) {
+            Ok(exe) => engine.exe = exe,
+            Err(RegularFileError::Missing) => {
+                return Err(format!(
+                    "配置使用上游 shape 引擎组件（component:{component_id}/{prog_name}），已安装的引擎 {} 没有 {prog_name}，需要更新的引擎；Manager 不下载 shape 引擎，请先用上游 Strata 应用或官方终端安装或更新该模型/引擎后再试",
+                    engine.version
+                ));
+            }
+            Err(RegularFileError::Symlink) => {
+                return Err(format!(
+                    "配置使用上游 shape 引擎组件（component:{component_id}/{prog_name}），但已安装的引擎 {} 中的程序文件 {prog_file} 是符号链接，Manager 拒绝加载符号链接程序",
+                    engine.version
+                ));
+            }
+            Err(RegularFileError::NotFile) => {
+                return Err(format!(
+                    "配置使用上游 shape 引擎组件（component:{component_id}/{prog_name}），但已安装的引擎 {} 中的程序文件 {prog_file} 不是普通文件",
+                    engine.version
+                ));
+            }
+        }
+    }
+    Ok(engine)
+}
+
+/// The engine a `component:strata-engine` (or already-installed `component:strata-q4-lite`)
+/// reference names on this PC, or why none fits. Like upstream it prefers a rollback pin, else
+/// the newest version; `backend` (the run config's own `backend`, e.g. `hip`) narrows the choice.
+/// GPU detection and the full SHA-256 check stay with upstream's server, which does them when it
+/// starts the engine.
 pub fn resolve_in(
     components: &Path,
     reference: &str,
     backend: Option<&str>,
     platform: &str,
 ) -> Result<ComponentEngine, String> {
-    let name = reference
-        .strip_prefix(REFERENCE_PREFIX)
-        .unwrap_or(reference);
-    if let Some(reason) = unsupported_component_reason(name) {
-        return Err(reason);
+    match parse_target(reference)? {
+        ComponentTarget::Engine => {}
+        ComponentTarget::Shape {
+            component_id,
+            shape,
+            program,
+        } => {
+            return resolve_shape_in(
+                components,
+                component_id,
+                shape,
+                program.as_deref(),
+                backend,
+                platform,
+            );
+        }
     }
     let folder = components.join("engine");
     let Ok(entries) = fs::read_dir(&folder) else {
@@ -332,19 +649,27 @@ pub fn resolve(reference: &str, config: &Value) -> Result<ComponentEngine, Strin
 }
 
 fn resolve_for(reference: &str, config: &Value, platform: &str) -> Result<ComponentEngine, String> {
+    let target = parse_target(reference)?;
     let backend = config.get("backend").and_then(Value::as_str);
-    if let Some(root) = config
-        .get("cwd")
-        .and_then(Value::as_str)
-        .filter(|cwd| !cwd.is_empty())
-    {
-        if let Some(engine) = managed_package(Path::new(root), platform)
-            .filter(|engine| backend.is_none_or(|wanted| wanted == engine.backend))
+    if matches!(target, ComponentTarget::Engine) {
+        if let Some(root) = config
+            .get("cwd")
+            .and_then(Value::as_str)
+            .filter(|cwd| !cwd.is_empty())
         {
-            return Ok(engine);
+            if let Some(engine) = managed_package(Path::new(root), platform)
+                .filter(|engine| backend.is_none_or(|wanted| wanted == engine.backend))
+            {
+                return Ok(engine);
+            }
         }
     }
-    let components = components_dir().ok_or("无法确定 Strata 组件目录")?;
+    let components = components_dir().ok_or_else(|| match &target {
+        ComponentTarget::Engine => "无法确定 Strata 组件目录".to_owned(),
+        ComponentTarget::Shape { component_id, .. } => {
+            shape_missing_reason(component_id, "无法确定 Strata 组件目录")
+        }
+    })?;
     resolve_in(&components, reference, backend, platform)
 }
 
@@ -358,20 +683,25 @@ pub fn expand(exe: &str, config: &Value) -> Option<Result<PathBuf, String>> {
     })
 }
 
-/// W1B: `component:strata-q4-<shape>` is an upstream Qwen4 shape-engine reference. Manager does
-/// not resolve or install those packages (they are not in the current feed). Point the user at
-/// the upstream Strata app / official tools without naming a specific CLI that may not support
-/// shape engines yet, and without claiming Manager support or that Qwen4 has shipped.
+/// `component:strata-q4-<shape>` is an upstream Qwen4 shape-engine reference. Manager can
+/// currently only resolve already-installed `strata-q4-lite` packages read-only (real-model
+/// launch is not yet verified on real hardware) and neither resolves nor installs other shape
+/// engines. Point the user at the upstream Strata app / official terminal tools without claiming
+/// Manager support or that upstream has shipped them.
 pub fn unsupported_component_reason(name: &str) -> Option<String> {
+    if name.is_empty()
+        || name == COMPONENT_ID
+        || name == SHAPE_Q4_LITE_ID
+        || name.starts_with("strata-q4-lite/")
+    {
+        return None;
+    }
     if name.starts_with("strata-q4-") || name == "strata-q4" {
         return Some(format!(
-            "运行配置引用了上游 Qwen4 新形状引擎组件（component:{name}）。这是形状模型专用引擎，Manager 目前不解析也不安装此类组件；请改用上游 Strata 应用或官方终端工具处理，勿在 Manager 内强行启动。 / This run config names an upstream Qwen4 shape engine (component:{name}). That engine is for shape models; Manager does not resolve or install it yet. Use the upstream Strata app or official terminal tools instead, and do not force-start it in Manager."
+            "运行配置引用了上游 Qwen4 形状引擎组件（component:{name}）。Manager 目前只能解析已安装的 strata-q4-lite，其它形状引擎不解析也不安装；请改用上游 Strata 应用或官方终端工具处理，勿在 Manager 内强行启动。 / This run config names an upstream Qwen4 shape engine (component:{name}). Manager can currently only resolve an already-installed strata-q4-lite package and does not resolve or install other shape engines. Use the upstream Strata app or official terminal tools instead, and do not force-start it in Manager."
         ));
     }
-    if !(name.is_empty() || name == COMPONENT_ID) {
-        return Some(format!("运行配置引用了未知组件 {name}"));
-    }
-    None
+    Some(format!("运行配置引用了未知组件 {name}"))
 }
 
 /// The plain sentence when a component reference finds no engine.
@@ -572,6 +902,10 @@ mod tests {
             .contains("未知组件"));
         let q4 = resolve_in(root, "component:strata-q4-demo", None, "windows-x86_64").unwrap_err();
         assert!(q4.contains("strata-q4-demo"), "{q4}");
+        assert!(
+            q4.contains("Manager 目前只能解析已安装的 strata-q4-lite，其它形状引擎不解析也不安装"),
+            "{q4}"
+        );
         assert!(q4.contains("Qwen4") && q4.contains("官方终端工具"), "{q4}");
         assert!(q4.contains("official terminal tools"), "{q4}");
         assert!(!q4.contains("strata launch"), "{q4}");
@@ -581,6 +915,31 @@ mod tests {
         );
         assert!(!q4.contains("已支持"), "{q4}");
         assert_eq!(explain_component_error(&q4), q4);
+        let bare_q4 = resolve_in(root, "component:strata-q4", None, "windows-x86_64").unwrap_err();
+        assert!(bare_q4.contains("strata-q4"), "{bare_q4}");
+        assert!(
+            !bare_q4.contains("已支持") && !bare_q4.contains("已发布"),
+            "{bare_q4}"
+        );
+        assert_eq!(explain_component_error(&bare_q4), bare_q4);
+        assert!(unsupported_component_reason("strata-q4-lite").is_none());
+        assert!(unsupported_component_reason("strata-q4-lite/strata-q4-lite").is_none());
+        let missing_q4_lite =
+            resolve_in(root, "component:strata-q4-lite", None, "windows-x86_64").unwrap_err();
+        assert!(
+            missing_q4_lite.contains("strata-q4-lite"),
+            "{missing_q4_lite}"
+        );
+        assert!(
+            missing_q4_lite.contains("Manager 不下载 shape 引擎")
+                && missing_q4_lite.contains("上游 Strata 应用或官方终端"),
+            "{missing_q4_lite}"
+        );
+        assert!(
+            !missing_q4_lite.contains("已支持") && !missing_q4_lite.contains("已发布"),
+            "{missing_q4_lite}"
+        );
+        assert_eq!(explain_component_error(&missing_q4_lite), missing_q4_lite);
         assert!(explain_component_error("没有引擎包").contains("component:strata-engine"));
     }
     fn managed_engine(root: &Path, version: &str, marker: bool) {
@@ -651,5 +1010,430 @@ mod tests {
             .join("engine/0.1.48-macos-arm64-metal")
             .is_symlink());
         assert!(components.join("engine/notes.txt").is_file());
+    }
+
+    fn shape_package(
+        components: &Path,
+        shape: &str,
+        folder: &str,
+        manifest: Value,
+        files: &[&str],
+    ) -> PathBuf {
+        let dir = components
+            .join("shapes")
+            .join(shape)
+            .join("engine")
+            .join(folder);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(MANIFEST), manifest.to_string()).unwrap();
+        for file in files {
+            let target = dir.join(file);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).unwrap();
+            }
+            fs::write(target, b"shape-engine").unwrap();
+        }
+        dir
+    }
+
+    fn shape_manifest(version: &str, platform: &str, backend: &str, entrypoint: &str) -> Value {
+        json!({
+            "schema_version": 2,
+            "id": "strata-q4-lite",
+            "name": "strata-q4-lite",
+            "shape": "q4_lite",
+            "version": version,
+            "platform": platform,
+            "backend": backend,
+            "entrypoint": entrypoint,
+            "build_id": "x",
+            "files": []
+        })
+    }
+
+    #[test]
+    fn shape_q4_lite_resolves_plain_and_program_newest_version_backend_and_pin() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        shape_package(
+            root,
+            "q4_lite",
+            "0.1.74-windows-x86_64-cuda",
+            shape_manifest("0.1.74", "windows-x86_64", "cuda", "strata.exe"),
+            &["strata.exe", "strata-q4-lite.exe"],
+        );
+        // Optional variant suffix in folder name + newest version + omitted `name` defaulting to `id`.
+        let mut newest_manifest = shape_manifest("0.1.76", "windows-x86_64", "cuda", "strata.exe");
+        newest_manifest.as_object_mut().unwrap().remove("name");
+        shape_package(
+            root,
+            "q4_lite",
+            "0.1.76-windows-x86_64-cuda-sm120",
+            newest_manifest,
+            &["strata.exe", "strata-q4-lite.exe"],
+        );
+        shape_package(
+            root,
+            "q4_lite",
+            "0.1.75-windows-x86_64-hip",
+            shape_manifest("0.1.75", "windows-x86_64", "hip", "strata.exe"),
+            &["strata.exe", "strata-q4-lite.exe"],
+        );
+        shape_package(
+            root,
+            "q4_lite",
+            "0.1.77-linux-x86_64-cuda",
+            shape_manifest("0.1.77", "linux-x86_64", "cuda", "strata"),
+            &["strata", "strata-q4-lite"],
+        );
+
+        // Plain reference -> entrypoint of newest version for this platform.
+        let plain = resolve_in(root, "component:strata-q4-lite", None, "windows-x86_64").unwrap();
+        assert_eq!(plain.version, "0.1.76");
+        assert_eq!(
+            plain.exe,
+            root.join("shapes/q4_lite/engine/0.1.76-windows-x86_64-cuda-sm120/strata.exe")
+        );
+
+        // Sibling program reference: Windows auto-appends `.exe`, trailing `.exe` normalized.
+        let sibling = resolve_in(
+            root,
+            "component:strata-q4-lite/strata-q4-lite",
+            Some("cuda"),
+            "windows-x86_64",
+        )
+        .unwrap();
+        assert_eq!(sibling.version, "0.1.76");
+        assert_eq!(sibling.backend, "cuda");
+        assert_eq!(
+            sibling.exe,
+            root.join("shapes/q4_lite/engine/0.1.76-windows-x86_64-cuda-sm120/strata-q4-lite.exe")
+        );
+        let sibling_with_exe = resolve_in(
+            root,
+            "component:strata-q4-lite/strata-q4-lite.exe",
+            Some("cuda"),
+            "windows-x86_64",
+        )
+        .unwrap();
+        assert_eq!(sibling_with_exe.exe, sibling.exe);
+
+        // Linux strips `.exe` and resolves sibling without `.exe`.
+        let linux = resolve_in(
+            root,
+            "component:strata-q4-lite/strata-q4-lite.exe",
+            None,
+            "linux-x86_64",
+        )
+        .unwrap();
+        assert_eq!(linux.version, "0.1.77");
+        assert_eq!(
+            linux.exe,
+            root.join("shapes/q4_lite/engine/0.1.77-linux-x86_64-cuda/strata-q4-lite")
+        );
+
+        // Backend filtering picks matching backend even when another backend has a newer version.
+        let hip = resolve_in(
+            root,
+            "component:strata-q4-lite/strata-q4-lite",
+            Some("hip"),
+            "windows-x86_64",
+        )
+        .unwrap();
+        assert_eq!(hip.version, "0.1.75");
+        assert_eq!(hip.backend, "hip");
+        let missing_backend = resolve_in(
+            root,
+            "component:strata-q4-lite",
+            Some("sycl"),
+            "windows-x86_64",
+        )
+        .unwrap_err();
+        assert!(
+            missing_backend.contains("strata-q4-lite"),
+            "{missing_backend}"
+        );
+        assert!(
+            missing_backend.contains("配置要求 sycl"),
+            "{missing_backend}"
+        );
+        assert_eq!(explain_component_error(&missing_backend), missing_backend);
+
+        // Rollback pin in `<shape root>/.updates/state.json`.
+        let updates = root.join("shapes/q4_lite/.updates");
+        fs::create_dir_all(&updates).unwrap();
+        fs::write(
+            updates.join("state.json"),
+            json!({"engine": {"pinned": "0.1.74-windows-x86_64-cuda"}}).to_string(),
+        )
+        .unwrap();
+        let pinned = resolve_in(
+            root,
+            "component:strata-q4-lite",
+            Some("cuda"),
+            "windows-x86_64",
+        )
+        .unwrap();
+        assert_eq!(pinned.version, "0.1.74");
+    }
+
+    #[test]
+    fn shape_q4_lite_rejects_missing_entry_missing_program_and_bad_program_names() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+
+        // Missing entrypoint file.
+        shape_package(
+            root,
+            "q4_lite",
+            "0.1.74-windows-x86_64-cuda",
+            shape_manifest("0.1.74", "windows-x86_64", "cuda", "strata.exe"),
+            &[],
+        );
+        let no_entry =
+            resolve_in(root, "component:strata-q4-lite", None, "windows-x86_64").unwrap_err();
+        assert!(no_entry.contains("strata-q4-lite"), "{no_entry}");
+        assert!(no_entry.contains("缺少引擎文件 strata.exe"), "{no_entry}");
+        assert!(no_entry.contains("Manager 不下载 shape 引擎"), "{no_entry}");
+        assert_eq!(explain_component_error(&no_entry), no_entry);
+
+        // Present entrypoint, missing sibling program.
+        shape_package(
+            root,
+            "q4_lite",
+            "0.1.74-windows-x86_64-cuda",
+            shape_manifest("0.1.74", "windows-x86_64", "cuda", "strata.exe"),
+            &["strata.exe"],
+        );
+        let no_prog = resolve_in(
+            root,
+            "component:strata-q4-lite/strata-q4-lite",
+            None,
+            "windows-x86_64",
+        )
+        .unwrap_err();
+        assert!(no_prog.contains("strata-q4-lite"), "{no_prog}");
+        assert!(
+            no_prog.contains("已安装的引擎 0.1.74 没有 strata-q4-lite，需要更新的引擎"),
+            "{no_prog}"
+        );
+        assert_eq!(explain_component_error(&no_prog), no_prog);
+
+        // Invalid program names containing paths, `..`, empty, `.exe`, or non-ASCII.
+        for bad in [
+            "component:strata-q4-lite/",
+            "component:strata-q4-lite/..",
+            "component:strata-q4-lite/../strata",
+            "component:strata-q4-lite/sub/strata-q4-lite",
+            "component:strata-q4-lite/sub\\strata-q4-lite",
+            "component:strata-q4-lite/.exe",
+            "component:strata-q4-lite/-flag",
+            "component:strata-q4-lite/中文",
+        ] {
+            let err = resolve_in(root, bad, None, "windows-x86_64").unwrap_err();
+            assert!(err.contains("strata-q4-lite"), "{bad} -> {err}");
+            assert!(err.contains("程序名无效"), "{bad} -> {err}");
+            assert_eq!(explain_component_error(&err), err);
+        }
+    }
+
+    #[test]
+    fn shape_and_strata_engine_packages_never_cross_resolve() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+
+        // A shape package placed under `<components>/engine/` is neither `strata-engine` nor `q4_lite`.
+        let shape_in_engine = shape_manifest("0.1.74", "windows-x86_64", "cuda", "strata.exe");
+        package(
+            root,
+            "0.1.74-windows-x86_64-cuda",
+            shape_in_engine,
+            Some("strata.exe"),
+        );
+        assert!(resolve_in(root, "component:strata-engine", None, "windows-x86_64").is_err());
+        assert!(resolve_in(root, "component:strata-q4-lite", None, "windows-x86_64").is_err());
+
+        // Conversely, a `strata-engine` package placed under `shapes/q4_lite/engine/` is rejected.
+        shape_package(
+            root,
+            "q4_lite",
+            "0.1.74-windows-x86_64-cuda",
+            manifest("0.1.74", "windows-x86_64", "cuda"),
+            &["strata.exe"],
+        );
+        let wrong_id =
+            resolve_in(root, "component:strata-q4-lite", None, "windows-x86_64").unwrap_err();
+        assert!(wrong_id.contains("id 不是 strata-q4-lite"), "{wrong_id}");
+
+        // Wrong `name` or wrong/missing `shape` are also rejected.
+        let mut wrong_name = shape_manifest("0.1.75", "windows-x86_64", "cuda", "strata.exe");
+        wrong_name["name"] = json!("strata-engine");
+        shape_package(
+            root,
+            "q4_lite",
+            "0.1.75-windows-x86_64-cuda",
+            wrong_name,
+            &["strata.exe"],
+        );
+        let mut wrong_shape = shape_manifest("0.1.76", "windows-x86_64", "cuda", "strata.exe");
+        wrong_shape["shape"] = json!("q4_other");
+        shape_package(
+            root,
+            "q4_lite",
+            "0.1.76-windows-x86_64-cuda",
+            wrong_shape,
+            &["strata.exe"],
+        );
+        let err = resolve_in(root, "component:strata-q4-lite", None, "windows-x86_64").unwrap_err();
+        assert!(err.contains("name 不是 strata-q4-lite"), "{err}");
+        assert!(err.contains("与组件 strata-q4-lite 不匹配"), "{err}");
+    }
+
+    #[test]
+    fn managed_package_never_hijacks_shape_engine_references() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("strata");
+        managed_engine(&root, "0.1.47", true);
+        let empty_components = temp.path().join("empty-components");
+        let config = json!({"cwd": root.to_string_lossy(), "backend": "metal"});
+
+        with_components_dir(&empty_components, || {
+            // `strata-engine` still resolves the Mac managed engine.
+            let engine = resolve_for("component:strata-engine", &config, "macos-arm64").unwrap();
+            assert_eq!(engine.version, "0.1.47");
+
+            // `strata-q4-lite` MUST NOT be hijacked into the managed `0.1.47` engine.
+            let err = resolve_for("component:strata-q4-lite", &config, "macos-arm64").unwrap_err();
+            assert!(err.contains("strata-q4-lite"), "{err}");
+            assert_eq!(explain_component_error(&err), err);
+
+            let prog_err = resolve_for(
+                "component:strata-q4-lite/strata-q4-lite",
+                &config,
+                "macos-arm64",
+            )
+            .unwrap_err();
+            assert!(prog_err.contains("strata-q4-lite"), "{prog_err}");
+        });
+
+        // When `strata-q4-lite` IS installed under components, `resolve_for` returns that shape package.
+        let components = temp.path().join("components");
+        shape_package(
+            &components,
+            "q4_lite",
+            "0.1.75-macos-arm64-metal",
+            shape_manifest("0.1.75", "macos-arm64", "metal", "strata"),
+            &["strata", "strata-q4-lite"],
+        );
+        with_components_dir(&components, || {
+            let shape = resolve_for(
+                "component:strata-q4-lite/strata-q4-lite",
+                &config,
+                "macos-arm64",
+            )
+            .unwrap();
+            assert_eq!(shape.version, "0.1.75");
+            assert_eq!(
+                shape.exe,
+                components.join("shapes/q4_lite/engine/0.1.75-macos-arm64-metal/strata-q4-lite")
+            );
+        });
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn shape_q4_lite_rejects_symlinks_for_dirs_entrypoint_and_program() {
+        use std::os::unix::fs::symlink;
+
+        let temp = tempfile::tempdir().unwrap();
+        let real_bin = temp.path().join("real-bin");
+        fs::write(&real_bin, b"real").unwrap();
+
+        // 1. Symlink entrypoint file is rejected.
+        let c1 = temp.path().join("c1");
+        let dir1 = shape_package(
+            &c1,
+            "q4_lite",
+            "0.1.75-macos-arm64-metal",
+            shape_manifest("0.1.75", "macos-arm64", "metal", "strata"),
+            &[],
+        );
+        symlink(&real_bin, dir1.join("strata")).unwrap();
+        let err1 = resolve_in(&c1, "component:strata-q4-lite", None, "macos-arm64").unwrap_err();
+        assert!(
+            err1.contains("strata-q4-lite") && err1.contains("符号链接"),
+            "{err1}"
+        );
+
+        // 2. Symlink sibling program file is rejected even when entrypoint is a regular file.
+        let c2 = temp.path().join("c2");
+        let dir2 = shape_package(
+            &c2,
+            "q4_lite",
+            "0.1.75-macos-arm64-metal",
+            shape_manifest("0.1.75", "macos-arm64", "metal", "strata"),
+            &["strata"],
+        );
+        symlink(&real_bin, dir2.join("strata-q4-lite")).unwrap();
+        let err2 = resolve_in(
+            &c2,
+            "component:strata-q4-lite/strata-q4-lite",
+            None,
+            "macos-arm64",
+        )
+        .unwrap_err();
+        assert!(
+            err2.contains("strata-q4-lite") && err2.contains("符号链接"),
+            "{err2}"
+        );
+
+        // 3. Symlink package directory is skipped.
+        let c3 = temp.path().join("c3");
+        let real_pkg = temp.path().join("external-pkg");
+        fs::create_dir_all(&real_pkg).unwrap();
+        fs::write(
+            real_pkg.join(MANIFEST),
+            shape_manifest("0.1.75", "macos-arm64", "metal", "strata").to_string(),
+        )
+        .unwrap();
+        fs::write(real_pkg.join("strata"), b"ok").unwrap();
+        let engine_dir3 = c3.join("shapes/q4_lite/engine");
+        fs::create_dir_all(&engine_dir3).unwrap();
+        symlink(&real_pkg, engine_dir3.join("0.1.75-macos-arm64-metal")).unwrap();
+        let err3 = resolve_in(&c3, "component:strata-q4-lite", None, "macos-arm64").unwrap_err();
+        assert!(err3.contains("没有引擎包"), "{err3}");
+
+        // 4. Symlink `shapes`, `q4_lite`, or `engine` directory itself is rejected.
+        let real_target = temp.path().join("real-target");
+        fs::create_dir_all(&real_target).unwrap();
+
+        let c_shapes = temp.path().join("c_shapes");
+        fs::create_dir_all(&c_shapes).unwrap();
+        symlink(&real_target, c_shapes.join("shapes")).unwrap();
+        let err_s =
+            resolve_in(&c_shapes, "component:strata-q4-lite", None, "macos-arm64").unwrap_err();
+        assert!(
+            err_s.contains("strata-q4-lite") && err_s.contains("符号链接"),
+            "{err_s}"
+        );
+
+        let c_q4 = temp.path().join("c_q4");
+        fs::create_dir_all(c_q4.join("shapes")).unwrap();
+        symlink(&real_target, c_q4.join("shapes/q4_lite")).unwrap();
+        let err_q = resolve_in(&c_q4, "component:strata-q4-lite", None, "macos-arm64").unwrap_err();
+        assert!(
+            err_q.contains("strata-q4-lite") && err_q.contains("符号链接"),
+            "{err_q}"
+        );
+
+        let c_eng = temp.path().join("c_eng");
+        fs::create_dir_all(c_eng.join("shapes/q4_lite")).unwrap();
+        symlink(&real_target, c_eng.join("shapes/q4_lite/engine")).unwrap();
+        let err_e =
+            resolve_in(&c_eng, "component:strata-q4-lite", None, "macos-arm64").unwrap_err();
+        assert!(
+            err_e.contains("strata-q4-lite") && err_e.contains("符号链接"),
+            "{err_e}"
+        );
     }
 }
