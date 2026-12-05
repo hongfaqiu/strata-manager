@@ -1,6 +1,6 @@
 [package]
 name = "strata-manager"
-version = "0.2.57"
+version = "0.2.58"
 description = "Desktop manager for the official Strata runtime"
 edition = "2021"
 
