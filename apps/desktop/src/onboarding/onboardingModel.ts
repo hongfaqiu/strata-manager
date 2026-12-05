@@ -89,7 +89,7 @@ export function parseGpu(value: string): ParsedGpu {
 export type CheckState = 'ok' | 'warn' | 'fail';
 export interface EnvironmentCheck { id: 'system' | 'gpu' | 'memory' | 'python'; state: CheckState; value: string; detail?: string; params?: Record<string, number> }
 const GB = 1024 ** 3;
-export const smallestCatalogRamGB = () => Math.min(...core.MODEL_CATALOG.flatMap(model => Object.values(model.quantInfo).map(info => info.ramGB)));
+export const smallestCatalogRamGB = () => Math.min(...core.MODEL_CATALOG.filter(model => !model.minRelease).flatMap(model => Object.values(model.quantInfo).map(info => info.ramGB)));
 
 /** Values are facts; `detail` carries a stable code the UI translates. */
 export function environmentChecks(info: core.EnvironmentInfo): EnvironmentCheck[] {

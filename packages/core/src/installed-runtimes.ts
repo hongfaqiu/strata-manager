@@ -107,7 +107,7 @@ const UNSLOTH_V31_IQ4_MIN_ENGINE = MODEL_CATALOG.find(model => model.family === 
 const CATALOG_QUANT_RULES: readonly CatalogMinEngineRule[] = (() => {
   const rules: (CatalogMinEngineRule & { keyLen: number })[] = [];
   for (const model of MODEL_CATALOG) {
-    if (model.family === 'deepseek41' || model.family === 'qwen36') continue;
+    if (model.family === 'deepseek41' || model.family === 'qwen36' || model.family === 'qwen4') continue;
     for (const quant of model.quants) {
       const minEngine = model.quantInfo[quant]?.minEngine ?? model.minEngine;
       if (!minEngine || quant === 'Q8_0') continue;
@@ -124,7 +124,7 @@ const CATALOG_QUANT_RULES: readonly CatalogMinEngineRule[] = (() => {
 })();
 
 function matchMinEngineFromText(evidence: string): ModelMinEngineRequirement | null {
-  if (!evidence.trim() || /\bdeepseek/i.test(evidence)) return null;
+  if (!evidence.trim() || /\bdeepseek/i.test(evidence) || /\bqwen4-35b-a3b\b|qwen4exp_q4_lite/i.test(evidence)) return null;
   if (QWEN36_CATALOG?.minEngine && QWEN36_RE.test(evidence)) {
     return { label: QWEN36_CATALOG.name, minEngine: QWEN36_CATALOG.minEngine };
   }
@@ -152,7 +152,7 @@ export function modelMinEngineOf(input: string | Record<string, unknown> | null 
     ? (input.config as Record<string, unknown>)
     : null;
   const arch = nestedConfig?.arch ?? input.arch;
-  if (arch === 'deepseek41') return null;
+  if (arch === 'deepseek41' || arch === 'qwen4exp_q4_lite') return null;
   const collectArgs = (obj: Record<string, unknown> | null) => {
     if (!obj) return '';
     const raw = Array.isArray(obj.args) ? obj.args.filter(x => typeof x === 'string').join(' ') : '';

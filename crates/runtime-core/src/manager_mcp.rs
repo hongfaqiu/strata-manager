@@ -61,8 +61,8 @@ pub fn tool_definitions() -> Vec<Value> {
         let input = match *name {
             "strata_logs" => schema(json!({"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}), &[]),
             "strata_install" => schema(json!({
-                "family":{"type":"string","enum":["qwen","swift","coder","unsloth","qwen36","deepseek41","nvfp4"]},
-                "quant":{"type":"string","enum":["Q2_0","IQ2_XS","IQ3_XXS","IQ3_S","IQ1_M","UD-IQ4_XS","UD-Q4_K_XL","UD-Q5_K_XL","UD-Q6_K_XL","Q8_0","IST-DAS-2.00bpw","IST-DAS-1.75bpw","IST-DAS-2.25bpw","NVFP4","NVFP4-NVIDIA","NVFP4-QAD"]},
+                "family":{"type":"string","enum":["qwen","swift","coder","unsloth","qwen36","deepseek41","nvfp4","qwen4"]},
+                "quant":{"type":"string","enum":["Q2_0","IQ2_XS","IQ3_XXS","IQ3_S","IQ1_M","UD-IQ3_XXS","UD-IQ4_XS","UD-Q4_K_XL","UD-Q5_K_XL","UD-Q6_K_XL","Q8_0","IST-DAS-2.00bpw","IST-DAS-1.75bpw","IST-DAS-2.25bpw","NVFP4","NVFP4-NVIDIA","NVFP4-QAD","Compact","Balanced","Ultra"]},
                 "context":{"type":"integer","minimum":512,"maximum":1048576,"default":8192},
                 "images":{"type":"boolean","default":false},
                 "confirm":{"type":"boolean","default":false}
@@ -156,6 +156,8 @@ impl InstallArguments {
             }
             // NVFP4 ready-made packs (NVIDIA only; run_setup refuses other cards and old engines).
             "nvfp4" => crate::disk::nvfp4::set(&self.quant).is_some(),
+            // Qwen4-35B-A3B (Strata 0.2.26+, experimental; vision off in Manager).
+            "qwen4" => crate::disk::qwen4::set(&self.quant).is_some() && !self.images,
             _ => false,
         };
         if !supported || !(512..=1_048_576).contains(&self.context) {
@@ -459,5 +461,52 @@ mod tests {
             crate::store_get(&state, "localConfigurationLastActivatedAt".into()).unwrap();
         assert_eq!(timestamps["previous"], 123);
         assert!(timestamps["target"].as_u64().unwrap() >= before);
+    }
+
+    #[test]
+    fn qwen4_mcp_install_schema_and_validation() {
+        let defs = tool_definitions();
+        let install = defs
+            .iter()
+            .find(|tool| tool["name"] == "strata_install")
+            .unwrap();
+        let families = install["inputSchema"]["properties"]["family"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(families.iter().any(|v| v == "qwen4"));
+        let quants = install["inputSchema"]["properties"]["quant"]["enum"]
+            .as_array()
+            .unwrap();
+        for quant in [
+            "Compact",
+            "Balanced",
+            "Ultra",
+            "UD-Q4_K_XL",
+            "UD-IQ4_XS",
+            "UD-IQ3_XXS",
+        ] {
+            assert!(quants.iter().any(|v| v == quant), "missing quant {quant}");
+            let ok: InstallArguments = arguments(json!({
+                "family": "qwen4",
+                "quant": quant,
+                "context": 32768,
+                "images": false
+            }))
+            .unwrap();
+            assert!(ok.validate().is_ok(), "qwen4 {quant} should validate");
+        }
+        let with_images: InstallArguments = arguments(json!({
+            "family": "qwen4",
+            "quant": "Compact",
+            "images": true
+        }))
+        .unwrap();
+        assert!(with_images.validate().is_err());
+        let invalid: InstallArguments = arguments(json!({
+            "family": "qwen4",
+            "quant": "IQ3_S"
+        }))
+        .unwrap();
+        assert!(invalid.validate().is_err());
     }
 }
