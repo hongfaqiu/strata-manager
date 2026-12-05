@@ -67,7 +67,7 @@ export function localRuntimePackageSelection(
   return { chosen: missing ? undefined : chosen, missing };
 }
 
-/** Catalog families upstream has measured on Metal (hide Qwen3.6 / Swift / Coder / DeepSeek / NVFP4 / Qwen4). */
+/** Catalog families upstream has measured on Metal (hide Qwen3.6 / Swift / Coder / DeepSeek / NVFP4 / Qwen4 / Ling-3.2-Air; Manager's Mac flow pins engine 0.1.47 and does not install shape engines). */
 export function macCatalogFamilyAllowed(family: string): boolean {
   return family === 'qwen' || family === 'unsloth';
 }

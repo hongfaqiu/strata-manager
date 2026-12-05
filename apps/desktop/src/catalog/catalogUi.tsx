@@ -97,6 +97,7 @@ export function MacBlockNotes({ models, platform, gpus, copy }: { models: { fami
   return <>
     {reasons.has('nvidiaOnly') && <p className="cat-block" data-testid="nvfp4-nvidia-only">{copy.block.nvidiaOnly} <a href={core.NVFP4_SOURCE} target="_blank" rel="noreferrer">MODELS.md<ArrowUpRight size={11}/></a></p>}
     {reasons.has('macFamily') && <BlockNote reason="macFamily" source={core.UPSTREAM_MAC_LIMITS_SOURCE} copy={copy}/>}
+    {platform === 'macos' && models.some(model => model.family === 'ling32') && <p className="cat-block" data-testid="mac-ling32-unavailable">{copy.macLing32}</p>}
     {reasons.has('macInstaller') && <p className="cat-block" data-testid="mac-unsloth-installer">{copy.macUnslothInstaller} <a href={core.UPSTREAM_MAC_APP_SOURCE} target="_blank" rel="noreferrer">MAC.md<ArrowUpRight size={11}/></a></p>}
   </>;
 }

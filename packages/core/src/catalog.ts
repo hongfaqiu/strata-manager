@@ -1,9 +1,14 @@
 /** Snapshot of official setup.py MODELS / FAMILIES / OWN_PATH_FAMILIES.
  * Checked against Niko1221/Strata v0.2.11 (docs/MODELS.md, setup.py MODELS / OWN_PATH_FAMILIES).
  * Qwen4-35B-A3B 自 Strata 0.2.26 发布，来源 strata_control/qwen4_family.py + qwen4_fit.py。
+ * Ling-3.2-Air 自 Strata 0.2.25 发布，来源 strata_control/ling32_family.py + data/ling32-sources.json。
  * Runtime versions can differ; qwen36 needs >= 0.1.45; Unsloth v3.1 needs >= 0.1.57; UD-Q5/Q6 need >= 0.1.44; qwen4 needs >= 0.1.74 (strata-q4-lite). */
 export const UPSTREAM_REVISION = 'c3b3f5035506f3e966f1b4b7b188aeaabae92f1d';
-export type CatalogFamily = 'qwen' | 'swift' | 'coder' | 'unsloth' | 'qwen36' | 'deepseek41' | 'nvfp4' | 'qwen4';
+export type CatalogFamily = 'qwen' | 'swift' | 'coder' | 'unsloth' | 'qwen36' | 'deepseek41' | 'nvfp4' | 'qwen4' | 'ling32';
+/** Official catalog families currently marked experimental in Manager (shown on older Strata releases with an update gate and badge). */
+export const EXPERIMENTAL_CATALOG_FAMILIES: readonly CatalogFamily[] = ['qwen4', 'ling32'];
+export const isExperimentalCatalogFamily = (family: string): boolean =>
+  (EXPERIMENTAL_CATALOG_FAMILIES as readonly string[]).includes(family);
 export interface CatalogQuantInfo {
   downloadGB: number;
   ramGB: number;
@@ -41,6 +46,8 @@ export interface CatalogModel {
   minRelease?: string;
   /** Fixed launch context (the installer accepts no other); the download page shows no context choice. */
   fixedContext?: number;
+  /** Preferred default context when the family is not locked to `fixedContext` (defaults to 32768 when omitted). */
+  defaultContext?: number;
   /**
    * From this Strata release on, `fixedContext` is only the default: the installer takes the family's own context
    * choices (DeepSeek: deepseek41-context, 8K to 1M). Older or unknown releases keep the fixed context.
@@ -52,6 +59,7 @@ export interface CatalogModel {
 const source = `https://github.com/Niko1221/Strata/blob/${UPSTREAM_REVISION}/setup.py`;
 const DEEPSEEK41_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.9/setup.py';
 const QWEN4_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.27/terminal/strata_control/qwen4_family.py';
+const LING32_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.27/terminal/strata_control/ling32_family.py';
 const snapshotDate = '2026-11-05';
 export const MODEL_CATALOG: CatalogModel[] = [
   { id: 'qwen', family: 'qwen', name: 'Qwen3.8-Flash-Next', quants: ['Q2_0', 'IQ2_XS', 'IQ3_XXS', 'IQ3_S'], images: true, source, snapshotDate,
@@ -174,6 +182,27 @@ export const MODEL_CATALOG: CatalogModel[] = [
         qualityNote: {
           zh: 'Unsloth 最小动态量化 GGUF（17.21 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），面向 12–16 GB 显卡，安装时另写约 19.5 GB；Intel Arc 目前只能用 UD GGUF 档。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
           en: 'Smallest Unsloth dynamic GGUF (17.21 GB + shared PLE 11.52 GB + mmproj 0.90 GB), for 12–16 GB GPUs; install writes ~19.5 GB extra. Intel Arc currently only runs the UD GGUF builds. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+        },
+      },
+    } },
+  // Strata 0.2.25+ inclusionAI Ling-3.2-Air (upstream --family ling-3.2-air; checked against v0.2.27 strata_control/ling32_family.py + data/ling32-sources.json).
+  // HF repo: strata-engine/Ling-3.2-Air-Strata (ref sha d19a803a0d8edcc790151d26cad558a73b6dc556, note only).
+  // Engine: component strata-ling32 (shape "ling32", 0.1.73), installed by upstream setup; no minEngine set here.
+  // Mac: hidden in Manager (macCatalogFamilyAllowed keeps qwen/unsloth only) because Manager's Mac flow pins engine 0.1.47 and does not install shape engines; upstream Metal engine recommends >= 120 GiB memory (METAL_MIN_RAM_GIB=120.0).
+  // Vision: off in Manager (images: false; upstream passes --vision FILE in args instead of config.vision); download set counts model + MTP only (excludes Vision 869,351,424 B).
+  // downloadGB (GB = 10^9 bytes): (86_845_456_384 + 990_724_096) / 1e9 = 87.83618048 -> 87.84.
+  // ramGB: 16 from upstream setup.py LING32_FAMILIES models.SQ-96.ram_gb.
+  // Split-join disk peak: 131_942_612_992 + 990_724_096 = 132_933_337_088 B (~132.93 GB, ~133 GB free needed during download/join; handled in disk_ling32.rs and Ling32Panel).
+  { id: 'ling32', family: 'ling32', name: 'Ling-3.2-Air',
+    quants: ['SQ-96'],
+    images: false, source: LING32_SOURCE, snapshotDate: '2026-12-05', minRelease: '0.2.25', defaultContext: 131072,
+    quantInfo: {
+      'SQ-96': {
+        // (86_845_456_384 + 990_724_096) / 1e9 = 87.83618048 -> 87.84; ramGB = 16 from upstream setup.py LING32_FAMILIES models.SQ-96.ram_gb
+        downloadGB: 87.84, ramGB: 16, experimental: true,
+        qualityNote: {
+          zh: 'Strata 官方 .strata（86.85 GB + 配套 MTP 0.99 GB，104B 总参数 / 7.4B 激活）；放不进显存/内存的部分会放进 RAM 或从 SSD 读取，速度会慢。来源：strata_control/ling32_family.py。',
+          en: 'Official .strata build (86.85 GB + companion MTP 0.99 GB, 104B total / 7.4B active); whatever does not fit in VRAM/memory spills to RAM or streams from SSD, which is slower. Source: strata_control/ling32_family.py.',
         },
       },
     } },
