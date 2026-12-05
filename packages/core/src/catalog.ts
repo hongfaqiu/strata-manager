@@ -132,48 +132,48 @@ export const MODEL_CATALOG: CatalogModel[] = [
         // (11_489_329_152 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 24.278; ceil((11_489_329_152 + 11_520_226_288) / 1e9) = 24
         downloadGB: 24.28, ramGB: 24, experimental: true, minEngine: '0.1.74',
         qualityNote: {
-          zh: 'Strata 官方 .strata 最小档（11.49 GB + 配套 PLE Q4 / MTP / Vision），适合 12–16 GB 显卡或内存有限设备；Intel Arc 目前请改选 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
-          en: 'Smallest official .strata build (11.49 GB + PLE Q4 / MTP / Vision), for 12–16 GB GPUs or limited-RAM PCs; Intel Arc currently uses Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
+          zh: 'Strata 官方 .strata 最小档（11.49 GB + 配套 PLE Q4 / MTP / Vision)，上游三档中最小；Intel Arc 目前只能用 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
+          en: 'Smallest official .strata build (11.49 GB + PLE Q4 / MTP / Vision), the smallest of upstream\'s three tiers; Intel Arc currently only runs the Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
         },
       },
       Balanced: {
         // (22_636_199_936 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 35.425; ceil((22_636_199_936 + 11_520_226_288) / 1e9) = 35
         downloadGB: 35.42, ramGB: 35, experimental: true, minEngine: '0.1.74',
         qualityNote: {
-          zh: 'Strata 官方 .strata 中档（22.64 GB + 配套 PLE Q4 / MTP / Vision），面向 24 GB 显卡；Intel Arc 目前请改选 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
-          en: 'Middle official .strata build (22.64 GB + PLE Q4 / MTP / Vision), for 24 GB GPUs; Intel Arc currently uses Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
+          zh: 'Strata 官方 .strata 中档（22.64 GB + 配套 PLE Q4 / MTP / Vision)，上游三档中的中档；Intel Arc 目前只能用 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
+          en: 'Middle official .strata build (22.64 GB + PLE Q4 / MTP / Vision), the middle of upstream\'s three tiers; Intel Arc currently only runs the Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
         },
       },
       Ultra: {
         // (28_078_309_376 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 40.867; ceil((28_078_309_376 + 11_520_226_288) / 1e9) = 40
         downloadGB: 40.87, ramGB: 40, experimental: true, minEngine: '0.1.74',
         qualityNote: {
-          zh: 'Strata 官方 .strata 最高质量档（28.08 GB + 配套 PLE Q4 / MTP / Vision），面向 32 GB 及以上显卡；Intel Arc 目前请改选 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
-          en: 'Highest-quality official .strata build (28.08 GB + PLE Q4 / MTP / Vision), for 32 GB+ GPUs; Intel Arc currently uses Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
+          zh: 'Strata 官方 .strata 最高质量档（28.08 GB + 配套 PLE Q4 / MTP / Vision)，上游三档中的最高质量档；Intel Arc 目前只能用 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
+          en: 'Highest-quality official .strata build (28.08 GB + PLE Q4 / MTP / Vision), the highest-quality of upstream\'s three tiers; Intel Arc currently only runs the Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
         },
       },
       'UD-Q4_K_XL': {
         // (24_719_106_144 + 11_520_258_240 + 902_822_144) / 1e9 = 37.142; ceil((24_719_106_144 + 11_520_258_240) / 1e9) = 37; extra_gb = 27.0
         downloadGB: 37.14, ramGB: 37, extraDiskGB: 27.0, experimental: true,
         qualityNote: {
-          zh: 'Unsloth 默认动态量化 GGUF（24.72 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），安装时另写约 27 GB（trunk view + iq_pack + MTP 运行时）；支持 Intel Arc。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
-          en: 'Default Unsloth dynamic GGUF (24.72 GB + shared PLE 11.52 GB + mmproj 0.90 GB); install writes ~27 GB extra (trunk view + iq_pack + MTP runtime). Supported on Intel Arc. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+          zh: 'Unsloth 默认动态量化 GGUF（24.72 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），安装时另写约 27 GB（trunk view + iq_pack + MTP 运行时）；Intel Arc 目前只能用 UD GGUF 档。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
+          en: 'Default Unsloth dynamic GGUF (24.72 GB + shared PLE 11.52 GB + mmproj 0.90 GB); install writes ~27 GB extra (trunk view + iq_pack + MTP runtime). Intel Arc currently only runs the UD GGUF builds. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
         },
       },
       'UD-IQ4_XS': {
         // (20_516_282_464 + 11_520_258_240 + 902_822_144) / 1e9 = 32.939; ceil((20_516_282_464 + 11_520_258_240) / 1e9) = 33; extra_gb = 23.0
         downloadGB: 32.94, ramGB: 33, extraDiskGB: 23.0, experimental: true,
         qualityNote: {
-          zh: 'Unsloth 动态量化 GGUF（20.52 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），更快、可完整放入 24 GB 显卡，安装时另写约 23 GB；支持 Intel Arc。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
-          en: 'Unsloth dynamic GGUF (20.52 GB + shared PLE 11.52 GB + mmproj 0.90 GB), faster and fits fully on a 24 GB GPU; install writes ~23 GB extra. Supported on Intel Arc. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+          zh: 'Unsloth 动态量化 GGUF（20.52 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），更快、可完整放入 24 GB 显卡，安装时另写约 23 GB；Intel Arc 目前只能用 UD GGUF 档。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
+          en: 'Unsloth dynamic GGUF (20.52 GB + shared PLE 11.52 GB + mmproj 0.90 GB), faster and fits fully on a 24 GB GPU; install writes ~23 GB extra. Intel Arc currently only runs the UD GGUF builds. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
         },
       },
       'UD-IQ3_XXS': {
         // (17_214_963_808 + 11_520_258_240 + 902_822_144) / 1e9 = 29.638; ceil((17_214_963_808 + 11_520_258_240) / 1e9) = 29; extra_gb = 19.5
         downloadGB: 29.64, ramGB: 29, extraDiskGB: 19.5, experimental: true,
         qualityNote: {
-          zh: 'Unsloth 最小动态量化 GGUF（17.21 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），面向 12–16 GB 显卡，安装时另写约 19.5 GB；支持 Intel Arc。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
-          en: 'Smallest Unsloth dynamic GGUF (17.21 GB + shared PLE 11.52 GB + mmproj 0.90 GB), for 12–16 GB GPUs; install writes ~19.5 GB extra. Supported on Intel Arc. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+          zh: 'Unsloth 最小动态量化 GGUF（17.21 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），面向 12–16 GB 显卡，安装时另写约 19.5 GB；Intel Arc 目前只能用 UD GGUF 档。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
+          en: 'Smallest Unsloth dynamic GGUF (17.21 GB + shared PLE 11.52 GB + mmproj 0.90 GB), for 12–16 GB GPUs; install writes ~19.5 GB extra. Intel Arc currently only runs the UD GGUF builds. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
         },
       },
     } },

@@ -325,7 +325,7 @@ fn context(value: &Value) -> Option<u32> {
     let indices: Vec<_> = args
         .iter()
         .enumerate()
-        .filter(|(_, arg)| matches!(arg.as_str(), Some("--max-context" | "--max-ctx")))
+        .filter(|(_, arg)| arg.as_str() == Some("--max-context"))
         .map(|(index, _)| index)
         .collect();
     if indices.len() != 1 {
@@ -1597,15 +1597,10 @@ sys.exit(spec.get('exit',0))
                 Some(expected_file)
             );
             assert_eq!(expected_model_name(&intent).as_deref(), Some(expected_name));
-            // .strata builds emit --max-ctx, GGUF builds emit --max-context: both are compatible.
-            let ctx_flag = if quant.starts_with("UD-") {
-                "--max-context"
-            } else {
-                "--max-ctx"
-            };
+            // Upstream writes --max-context for every Qwen4 build (qwen4_family.metal_engine_args and gguf_engine_args).
             let cfg = json!({
                 "model_name": expected_name,
-                "args": [ctx_flag, "32768"]
+                "args": ["--max-context", "32768"]
             });
             assert!(compatible(&cfg, &intent), "compatible failed for {quant}");
         }
@@ -1641,7 +1636,7 @@ sys.exit(spec.get('exit',0))
                 "cwd": root,
                 "tokenizer": tok,
                 "model_name": "qwen4-35b-a3b-compact",
-                "args": ["--model", model_file, "--max-ctx", "32768"],
+                "args": ["--model", model_file, "--max-context", "32768"],
                 "port": 8080
             }))
             .unwrap(),
