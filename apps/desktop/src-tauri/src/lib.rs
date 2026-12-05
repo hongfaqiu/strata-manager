@@ -1005,6 +1005,23 @@ async fn fetch_dflash2(state: State<'_, ClientState>, profile: Value) -> Result<
     }
 }
 
+/// Validates a user-supplied DF2P v1 DFlash2 pack file (header + index bounds, read-only).
+#[tauri::command]
+async fn check_dflash2_pack(state: State<'_, ClientState>, path: String) -> Result<Value, String> {
+    match state
+        .ipc
+        .request("dflash2_check_custom_pack_v1", json!({"path": path}))
+        .await
+    {
+        Ok(value) => Ok(value),
+        Err(error) if error.code == "unknown_method" => Err(
+            "后台服务版本较旧，不支持校验 DFlash2 pack；请重启 Strata Manager 后重试 / The background service is older and cannot validate DFlash2 packs; restart Strata Manager and retry"
+                .into(),
+        ),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// The drafter the running engine actually uses, read from its verified command line.
 #[tauri::command]
 async fn running_drafting(
@@ -2460,6 +2477,7 @@ pub fn run() {
             runtime_cpu_check,
             dflash2_status,
             fetch_dflash2,
+            check_dflash2_pack,
             running_drafting,
             runtime_update_info,
             runtime_release_versions,

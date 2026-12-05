@@ -8,3 +8,9 @@
 .dflash2-download-progress span{display:inline-flex;align-items:center;gap:6px;font-size:12px}
 .dflash2-download-progress progress{flex:1 1 160px;min-width:120px;height:8px}
 .dflash2-confirm-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:12px}
+.dflash2-custom-pack{display:grid;gap:6px;padding-top:8px;border-top:1px solid var(--st-border,rgba(128,128,128,.2))}
+.dflash2-custom-pack-row,.dflash2-custom-pack-current{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.dflash2-custom-pack-copy{display:grid;gap:2px}
+.dflash2-custom-pack-title{font-size:13px}
+.dflash2-custom-pack-row button,.dflash2-custom-pack-current button{display:inline-flex;align-items:center;gap:6px}
+.dflash2-custom-pack-current code{font-size:12px;word-break:break-all;flex:1 1 200px}

@@ -1357,6 +1357,9 @@ impl RuntimeState {
             }
             "dflash2_status_v1" => value(dflash2::status(&profile()?)),
             "dflash2_fetch_v1" => value(dflash2::start(self.clone(), profile()?)),
+            "dflash2_check_custom_pack_v1" => value(Ok::<_, String>(dflash2::check_custom_pack(
+                &arg::<String>(&params, "path")?,
+            ))),
             "running_drafting_v1" => value(Ok::<_, String>(dflash2::running(
                 &self,
                 &arg::<String>(&params, "profileId")?,
