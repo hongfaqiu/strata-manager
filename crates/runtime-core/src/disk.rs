@@ -807,6 +807,7 @@ pub(crate) enum SpaceError {
     NoMount {
         directory: String,
     },
+    #[cfg_attr(not(unix), allow(dead_code))]
     Unreadable {
         directory: String,
         volume: Option<String>,
