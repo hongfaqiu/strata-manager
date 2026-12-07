@@ -16,6 +16,7 @@ export interface ResourceAssessmentPanelProps {
   disk?: SetupDiskPreflight;
   diskPending?: boolean;
   diskError?: unknown;
+  diskUncheckedReason?: string;
   onRefreshDisk?: () => void;
   /** Invalid/raw drafts and custom modes do not reuse the saved configuration's estimate. */
   unavailableReason?: string;
@@ -24,7 +25,7 @@ export interface ResourceAssessmentPanelProps {
 }
 
 const loadHistoryDefault = () => core.loadStore<unknown[]>('benchmarkReportsV1', []);
-export function ResourceAssessmentPanel({ request, language, desktop = core.isDesktop(), compact = false, disk, diskPending = false, diskError, onRefreshDisk, unavailableReason, assess = core.assessSetupResources, loadHistory = loadHistoryDefault }: ResourceAssessmentPanelProps) {
+export function ResourceAssessmentPanel({ request, language, desktop = core.isDesktop(), compact = false, disk, diskPending = false, diskError, diskUncheckedReason, onRefreshDisk, unavailableReason, assess = core.assessSetupResources, loadHistory = loadHistoryDefault }: ResourceAssessmentPanelProps) {
   const zh = language === 'zh-CN', t = (cn: string, en: string) => zh ? cn : en;
   const identity = request ? JSON.stringify(request) : '';
   const [settledIdentity, setSettledIdentity] = useState(identity);
@@ -81,6 +82,16 @@ export function ResourceAssessmentPanel({ request, language, desktop = core.isDe
       </>;
   const diskStatus = !desktop ? 'unknown' : diskPending ? 'pending' : diskError ? 'error' : disk?.status ?? 'unchecked';
   const diskLabels = { unknown: t('未知', 'Unknown'), pending: t('检查中…', 'Checking…'), error: t('检查失败', 'Check failed'), ready: t('充足', 'Sufficient'), insufficient: t('不足', 'Insufficient'), unchecked: t('未检查', 'Not checked') };
+  const diskNote = !desktop ? undefined
+    : diskStatus === 'error'
+      ? { role: 'alert' as const, tone: 'error' as const, text: `${t('磁盘空间检查失败：', 'Disk space check failed: ')}${core.normalizeError(diskError).message}` }
+    : diskStatus === 'insufficient'
+      ? { role: 'alert' as const, tone: 'warn' as const, text: disk?.reason?.trim() ? `${t('磁盘空间不足：', 'Insufficient disk space: ')}${disk.reason.trim()}` : t('磁盘空间不足，请检查存储位置或清理空间。', 'Insufficient disk space. Check the storage location or free up space.') }
+    : diskStatus === 'unknown'
+      ? { role: 'alert' as const, tone: 'warn' as const, text: disk?.reason?.trim() ? `${t('无法核验磁盘空间：', 'Unable to verify disk space: ')}${disk.reason.trim()}` : t('无法核验磁盘空间，请检查存储目录权限或挂载状态。', 'Unable to verify disk space. Check storage directory permissions or mount status.') }
+    : diskStatus === 'unchecked' && diskUncheckedReason
+      ? { role: 'status' as const, tone: 'muted' as const, text: diskUncheckedReason }
+    : undefined;
   const mainRisk = result?.reasons.find(reason => reason.severity === 'risk' && reason.code !== 'estimate_scope');
   const refreshButton = <button type="button" className="st-btn st-btn--icon" aria-label={t('重新读取资源', 'Refresh resources')} data-tooltip={t('重新读取资源', 'Refresh resources')} disabled={!desktop || !request || !current || query.isFetching} onClick={() => void Promise.all([query.refetch(), history.refetch()])}><RefreshCw size={14}/></button>;
   return <section className={`resource-assessment${compact ? ' resource-assessment--compact' : ''}`} aria-label={t('资源适配建议', 'Resource guidance')} data-testid="resource-assessment" data-status={result?.status ?? 'unknown'}>
@@ -92,6 +103,7 @@ export function ResourceAssessmentPanel({ request, language, desktop = core.isDe
         <div><dt>{t('官方峰值 RAM 参考（含显存卸载可更低）', 'Official peak RAM guidance (lower with GPU offload)')}</dt><dd>{size(result?.ram.baselineBytes)}</dd></div>
         <div><dt>{t('磁盘空间', 'Disk space')}</dt><dd data-disk-status={diskStatus}>{diskLabels[diskStatus]}</dd></div>
       </dl>
+      {diskNote && <p className={`resource-assessment-disk-note is-${diskNote.tone}`} role={diskNote.role} data-testid="resource-assessment-disk-reason">{diskNote.text}</p>}
       {result?.status === 'risk' && <p className="resource-assessment-risk" role="status">{mainRisk ? core.resourceAssessmentMessage(mainRisk.code, zh) : t('当前资源选择存在风险，请展开查看完整依据。', 'This selection has resource risks. Expand to inspect the evidence.')}</p>}
       <p className="resource-assessment-caption">{t('估算：参考值不等于运行保证，长上下文可能增加占用。', 'Estimates are guidance, not a guarantee. Longer contexts may use more resources.')}</p>
       <details className="resource-assessment-details resource-assessment-disclosure"><summary><CircleHelp size={14}/>{t('查看分项与依据', 'View details and evidence')}</summary>

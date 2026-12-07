@@ -22,8 +22,8 @@ export function SetupDiskStatus({ data, pending, error, onRefresh }: {
         </dl>
         <p className="setup-disk-path" data-tooltip={data.dataDirectory}><span>{t('setupDiskDirectory')}</span><code>{data.dataDirectory}</code></p>
         {data.volumes.map((volume, index) => <p className="setup-disk-volume" key={`${volume.mountPoint ?? volume.directory}-${index}`}><code data-tooltip={volume.directory}>{volume.mountPoint ?? volume.directory}</code><span>{t('setupDiskAvailable', { available: size(volume.availableBytes), required: size(volume.requiredAdditionalBytesEstimate) })}</span></p>)}
-        {data.status !== 'ready' && <p className="setup-disk-error" role="alert">{t(data.status === 'insufficient' ? 'setupDiskInsufficient' : 'setupDiskUnknown')}</p>}
-        <details><summary>{t('setupDiskEstimateHint')}</summary><p>{t('setupDiskEstimateScope')}</p>{data.status !== 'ready' && <p>{data.reason}</p>}</details>
+        {data.status !== 'ready' && <p className="setup-disk-error" role="alert">{t(data.status === 'insufficient' ? 'setupDiskInsufficient' : 'setupDiskUnknown')}{data.reason && <small>{data.reason}</small>}</p>}
+        <details><summary>{t('setupDiskEstimateHint')}</summary><p>{t('setupDiskEstimateScope')}</p></details>
       </>}
   </div>;
 }

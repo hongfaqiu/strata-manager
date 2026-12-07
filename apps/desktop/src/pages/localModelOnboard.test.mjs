@@ -25,6 +25,9 @@ test('downloaded models: a read-only native scan reaches the page', () => {
 test('「发现 N 个已下载模型 · 一键加入」 opens 使用已有模型 with the folder prefilled', () => {
   assert.match(card, /found: \(n: number\) => `发现 \$\{n\} 个已下载模型`, addAll: '一键加入'/);
   assert.match(card, /found: \(n: number\) => `Found \$\{n\} downloaded model/);
+  assert.match(card, /disabledHint: '当前有操作进行中，完成后可加入。'/);
+  assert.match(card, /disabledHint: 'An operation is in progress; finish it to add\.'/);
+  assert.match(card, /data-testid="downloaded-models-disabled-hint"/);
   assert.match(card, /onClick=\{\(\) => onUse\(models\[0\]!\)\}/);
   assert.match(page, /<DownloadedModelsCard language=\{language\} models=\{unused\}/);
   assert.match(page, /setPrefill\(\{ directory: model\.directory, groupId: model\.group\.id, key: Date\.now\(\) \}\)/);

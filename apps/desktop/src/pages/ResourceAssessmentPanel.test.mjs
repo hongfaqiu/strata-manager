@@ -125,3 +125,25 @@ test('extended contexts show the yarn factor with KV and RoPE table components',
   const tree=fixture({data:{...assessment,contextExtension:{trainedContext:262144,scaling:'yarn',scale:4,kvBytes:1048576*13*1056,ropeBytes:1048576*266}}}).render({compact:true});
   assert.match(textOf(tree),/上下文扩展 YaRN ×4/);assert.match(textOf(tree),/13\.41 GiB/);assert.match(textOf(tree),/0\.26 GiB/);
 });
+
+test('compact summary exposes disk unknown, insufficient, error and unchecked reasons before expanding disclosure',()=>{
+  for(const [language,cases] of [
+    ['zh-CN',[
+      [{disk:{...disk,status:'insufficient',reason:'D:\\ 可用 10 GB，预计还需 40 GB。'}},/磁盘空间不足：D:\\ 可用 10 GB，预计还需 40 GB。/],
+      [{disk:{...disk,status:'unknown',reason:'无法读取磁盘空间（权限不足）'}},/无法核验磁盘空间：无法读取磁盘空间（权限不足）/],
+      [{diskError:new Error('statvfs failed')},/磁盘空间检查失败：.*statvfs failed/],
+      [{diskUncheckedReason:'公共配置读取失败，请打开「模型下载配置」检查后保存。'},/公共配置读取失败/],
+    ]],
+    ['en',[
+      [{disk:{...disk,status:'insufficient',reason:'10 GB free, 40 GB needed'}},/Insufficient disk space: 10 GB free, 40 GB needed/],
+      [{disk:{...disk,status:'unknown',reason:'mount permission denied'}},/Unable to verify disk space: mount permission denied/],
+      [{diskError:new Error('statvfs failed')},/Disk space check failed: .*statvfs failed/],
+      [{diskUncheckedReason:'No runtime selected yet.'},/No runtime selected yet\./],
+    ]],
+  ]){
+    for(const [props,expected] of cases){
+      const tree=fixture().render({compact:true,language,...props});
+      assert.match(visibleText(tree),expected);
+    }
+  }
+});

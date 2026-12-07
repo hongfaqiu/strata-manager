@@ -88,6 +88,75 @@ const platformCatalog = (platform: core.RuntimePackagePlatform, gpus?: string[])
   .map(model => ({ ...model, quants: core.platformQuants(model.quants, platform) }))
   .filter(model => model.quants.length > 0);
 
+export type ModelDownloadPrepareReason =
+  | 'no-desktop'
+  | 'defaults-pending'
+  | 'defaults-error'
+  | 'no-runtime'
+  | 'release-blocked'
+  | 'engine-blocked'
+  | 'busy'
+  | 'submitting'
+  | 'settings-open'
+  | 'invalid-context'
+  | 'disk-pending'
+  | 'disk-error'
+  | 'disk-insufficient'
+  | 'disk-unknown'
+  | 'ready';
+
+export interface ModelDownloadPrepareStatus {
+  kind: ModelDownloadPrepareReason;
+  message: string;
+  role?: 'alert' | 'status';
+}
+
+export function resolveModelDownloadPrepareStatus(input: {
+  language: AppLanguage;
+  desktop: boolean;
+  defaultsPending: boolean;
+  defaultsError: boolean;
+  defaultsSuccess: boolean;
+  hasRuntime: boolean;
+  releaseBlocked: boolean;
+  engineBlocked: boolean;
+  busy: boolean;
+  submitting: boolean;
+  settingsOpen: boolean;
+  contextValid: boolean;
+  diskPending: boolean;
+  diskError: boolean;
+  diskErrorCause?: unknown;
+  disk?: core.SetupDiskPreflight;
+}): ModelDownloadPrepareStatus {
+  const zh = input.language === 'zh-CN';
+  const text = (cn: string, en: string) => zh ? cn : en;
+  if (!input.desktop) return { kind: 'no-desktop', role: 'status', message: text('需要桌面后台执行模型准备。', 'Preparing models requires the desktop backend.') };
+  if (input.defaultsPending) return { kind: 'defaults-pending', role: 'status', message: text('公共配置读取中，请稍候。', 'Loading shared settings, please wait.') };
+  if (input.defaultsError || !input.defaultsSuccess) return { kind: 'defaults-error', role: 'alert', message: text('公共配置读取失败，请打开「模型下载配置」检查后保存。', 'Shared settings could not be read. Open "Download settings" to check and save.') };
+  if (!input.hasRuntime) return { kind: 'no-runtime', role: 'alert', message: text('尚未选择运行环境，请点「选择运行环境」或「安装运行环境」。', 'No runtime selected yet. Click "Choose runtime" or "Install runtime".') };
+  if (input.releaseBlocked) return { kind: 'release-blocked', role: 'alert', message: text('Strata 版本不足，无法准备此模型。', 'Strata release too old to prepare this model.') };
+  if (input.engineBlocked) return { kind: 'engine-blocked', role: 'alert', message: text('引擎版本不足，无法准备此模型。', 'Engine too old to prepare this model.') };
+  if (input.busy) return { kind: 'busy', role: 'status', message: text('请等待当前操作完成后再准备模型。', 'Wait for the current operation to finish before preparing a model.') };
+  if (input.submitting) return { kind: 'submitting', role: 'status', message: text('正在检查并提交，请稍候…', 'Checking and submitting, please wait…') };
+  if (input.settingsOpen) return { kind: 'settings-open', role: 'status', message: text('请先关闭「模型下载配置」对话框。', 'Close the "Download settings" dialog first.') };
+  if (!input.contextValid) return { kind: 'invalid-context', role: 'alert', message: text('上下文需为 512–1,048,576 的整数。', 'Context must be an integer between 512 and 1,048,576.') };
+  if (input.diskPending) return { kind: 'disk-pending', role: 'status', message: text('正在检查磁盘空间…', 'Checking disk space…') };
+  if (input.diskError) {
+    const detail = input.diskErrorCause != null ? core.normalizeError(input.diskErrorCause).message.trim() : '';
+    return { kind: 'disk-error', role: 'alert', message: detail ? text(`磁盘空间检查失败：${detail}`, `Disk space check failed: ${detail}`) : text('磁盘空间检查失败，请重试。', 'Disk space check failed. Please try again.') };
+  }
+  if (input.disk?.status === 'insufficient') {
+    const reason = input.disk.reason?.trim();
+    return { kind: 'disk-insufficient', role: 'alert', message: reason ? text(`磁盘空间不足：${reason}`, `Insufficient disk space: ${reason}`) : text('磁盘空间不足，请检查存储位置或清理空间。', 'Insufficient disk space. Check the storage location or free up space.') };
+  }
+  if (input.disk?.status !== 'ready') {
+    const reason = input.disk?.reason?.trim();
+    return { kind: 'disk-unknown', role: 'alert', message: reason ? text(`无法核验磁盘空间：${reason}`, `Unable to verify disk space: ${reason}`) : text('无法核验磁盘空间，请检查存储目录权限或挂载状态。', 'Unable to verify disk space. Check storage directory permissions or mount status.') };
+  }
+  return { kind: 'ready', message: text('下载 → 打包 → 生成配置，完成后在“我的模型”手动启用。', 'Download → pack → create configuration. Enable it from My models when ready.') };
+}
+
 export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallbackRuntime, runtimeOverride, runtimes, runtimeVersions = [], detectedRuntimes = [], windows = false, busy, tasks, onRuntimeChange, onChooseDirectory, onChooseFile, onPrepare, onLocalSetup, onImportConfig, onOrcaImport, onCommunitySetup, platform, gpus, onTasks, onEnvironment, onDirtyChange, onSaveDraftReady, existingRequest, knownModels }: ModelDownloadPageProps) {
   const zh = language === 'zh-CN', text = (cn: string, en: string) => zh ? cn : en;
   const queryClient = useQueryClient();
@@ -109,6 +178,8 @@ export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallback
   // 在线下载 | 使用已有模型 (no collapsed section): the existing-model flow is one click away, prefilled when a download was found.
   const [source, setSource] = useState<'online' | 'existing'>(existingRequest ? 'existing' : 'online');
   const [prefill, setPrefill] = useState<ExistingPrefill | undefined>(existingRequest);
+  const [existingNotice, setExistingNotice] = useState('');
+  const [existingJumpKey, setExistingJumpKey] = useState(0);
   const localSection = useRef<HTMLDivElement>(null);
   const onboard = onboardCopy(language);
   const [submitting, setSubmitting] = useState(false);
@@ -165,11 +236,22 @@ export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallback
   const unused = unusedDownloaded(found, [...(knownModels ?? []), ...(localModels.data ?? [])]);
   const selectedOnDisk = onLocalSetup && entry && quant ? quantLive(entry, quant, tasks, localModels.data, machineMemoryGB, packagePlatform, found).onDisk : undefined;
   const useExisting = (model?: core.DownloadedModel) => {
-    setSource('existing'); setError('');
+    setSource('existing'); setShowDetail(false); setError('');
     if (model) setPrefill({ directory: model.directory, groupId: model.group.id, key: Date.now() });
-    requestAnimationFrame(() => localSection.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' }));
+    setExistingNotice(model
+      ? text(`已切到「使用已有模型」并预填：${model.directory}`, `Switched to "Use an existing model" with: ${model.directory}`)
+      : text('已切到「使用已有模型」，请在下方选择模型文件夹或 GGUF 文件。', 'Switched to "Use an existing model". Choose a model folder or GGUF file below.'));
+    setExistingJumpKey(current => current + 1);
   };
-  useEffect(() => { if (existingRequest) { setSource('existing'); setPrefill(existingRequest); } }, [existingRequest?.key]);
+  useEffect(() => {
+    if (source !== 'existing' || !existingJumpKey) return;
+    const frame = requestAnimationFrame(() => {
+      localSection.current?.scrollIntoView?.({ block: 'start', behavior: 'smooth' });
+      localSection.current?.focus?.({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [source, existingJumpKey]);
+  useEffect(() => { if (existingRequest) { setSource('existing'); setShowDetail(false); setPrefill(existingRequest); } }, [existingRequest?.key]);
   const runtimeStatus = useQuery({ queryKey: ['model-download-runtimes'], queryFn: core.localRuntimeInstallation, enabled: desktop && settingsOpen, staleTime: 15000, retry: false });
   const runtimeChoices = [...runtimes, ...(runtimeStatus.data?.result ? [runtimeStatus.data.result.profile] : []), ...(runtimeStatus.data?.detectedRuntimes ?? []).filter(item => item.readiness === 'ready').map(item => item.profile)].filter((item, index, all) => all.findIndex(other => other.id === item.id) === index);
   const sourceLabel = saved.options.source === 'modelscope' ? 'ModelScope' : saved.options.source === 'mirror' ? text('HF 镜像', 'HF mirror') : 'Hugging Face';
@@ -190,6 +272,35 @@ export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallback
   const resourceRequest = defaults.isSuccess && runtime && entry && contextValid && saved.options.gpus !== 'all' ? {
     installationId: runtime.id, family: entry.family, quant, context, images, kv: context <= 8192 ? 'fp16' : 'int8', gpuIds: saved.options.gpus ? saved.options.gpus.split(',').map(Number) : [], parallel: 1,
   } : undefined;
+  const prepareStatus = resolveModelDownloadPrepareStatus({
+    language,
+    desktop,
+    defaultsPending: defaults.isPending,
+    defaultsError: defaults.isError,
+    defaultsSuccess: defaults.isSuccess,
+    hasRuntime: !!runtime?.installDir,
+    releaseBlocked,
+    engineBlocked,
+    busy,
+    submitting,
+    settingsOpen,
+    contextValid,
+    diskPending: disk.isPending,
+    diskError: disk.isError,
+    diskErrorCause: disk.error,
+    disk: disk.data,
+  });
+  const resourceUnavailableReason = defaults.isPending ? text('正在读取公共配置，读取完成后将检查本机资源与磁盘空间。', 'Loading shared settings. Local resources and disk space will be checked once loaded.')
+    : defaults.isError ? text('公共配置读取失败，请打开「模型下载配置」检查后保存。', 'Shared settings could not be read. Open "Download settings" to check and save.')
+    : !runtime ? text('选择运行环境后可检查本机资源。', 'Choose a runtime to check local resources.')
+    : !contextValid ? text('请填写有效的上下文长度后重新预估。', 'Enter a valid context length to estimate resources.')
+    : saved.options.gpus === 'all' ? text('已选择全部 GPU，当前规则无法完整估算多卡配置。', 'All GPUs are selected. Current rules cannot fully estimate multi-GPU configurations.')
+    : undefined;
+  const diskUncheckedReason = !desktop ? undefined
+    : defaults.isPending ? text('公共配置读取中，完成后将自动检查磁盘空间。', 'Loading shared settings; disk space will be checked once ready.')
+    : defaults.isError ? text('公共配置读取失败，请打开「模型下载配置」检查后保存。', 'Shared settings could not be read. Open "Download settings" to check and save.')
+    : !runtime?.installDir ? text('尚未选择运行环境，选择后将自动检查磁盘空间。', 'No runtime selected yet; disk space will be checked once a runtime is chosen.')
+    : undefined;
   const saveDefaults = async (value: core.ModelDownloadDefaults) => {
     const normalized = core.normalizeModelDownloadDefaults(value);
     await core.saveStore(core.MODEL_DOWNLOAD_DEFAULTS_KEY, normalized);
@@ -220,7 +331,7 @@ export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallback
     {runtime?.installDir && <ModelLocationStrip language={language} desktop={desktop} installDir={runtime.installDir} disabled={busy || submitting} onChooseDirectory={onChooseDirectory}/>}
     {!runtime?.installDir && !defaults.isPending && <div className="model-download-runtime-needed"><p>{text('选择已有 Strata 运行环境，或先安装运行环境。模型目录可以先浏览。', 'Choose an existing Strata runtime or install one first. You can browse the catalog now.')}</p><button type="button" onClick={() => setSettingsOpen(true)}>{text('选择运行环境', 'Choose runtime')}</button><button type="button" onClick={onEnvironment}>{text('安装运行环境', 'Install runtime')}</button></div>}
     {onLocalSetup && <DownloadedModelsCard language={language} models={unused} disabled={busy || submitting} onUse={useExisting}/>}
-    {onLocalSetup && <ModelSourceChoice language={language} value={source} foundCount={found.length} onChange={value => value === 'existing' ? useExisting() : setSource('online')}/>}
+    {onLocalSetup && <ModelSourceChoice language={language} value={source} foundCount={found.length} onChange={value => { if (value === 'existing') useExisting(); else { setSource('online'); setExistingNotice(''); } }}/>}
     {(!onLocalSetup || source === 'online') && <div className="model-download-browser">
       <div className="model-download-list"><div className="d2-catalog-fit" data-testid="catalog-fit-basis"><strong>{text('适合这台电脑', 'Fits this machine')}</strong><span>{machineMemoryGB ? text(`按内存 ${Math.round(machineMemoryGB)} GB${disk.data?.volumes[0]?.availableBytes != null ? `、磁盘可用 ${Math.round(disk.data.volumes[0]!.availableBytes! / 1024 ** 3)} GB` : ''} 判断`, `Based on ${Math.round(machineMemoryGB)} GB memory${disk.data?.volumes[0]?.availableBytes != null ? ` and ${Math.round(disk.data.volumes[0]!.availableBytes! / 1024 ** 3)} GB free disk` : ''}`) : text('未取得本机内存，适配状态未实测', 'Machine memory unknown; fit not measured')}</span><span className={`d2-catalog-live${localModels.isError ? ' is-error' : ''}`} role="status" aria-live="polite"><i className={localModels.isError ? 'is-error' : desktop && runtime?.installDir ? 'is-on' : ''}/>{localModels.isError ? text('本机模型读取失败，下载进度仍实时更新', 'Local models unreadable; download progress still live') : <>{desktop && runtime?.installDir ? text(`实时更新${liveAt ? ` · ${new Date(liveAt).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}`, `Live${liveAt ? ` · ${new Date(liveAt).toLocaleTimeString(language, { hour: '2-digit', minute: '2-digit', second: '2-digit' })}` : ''}`) : text('目录快照', 'Catalog snapshot')}</>}</span></div><div className="model-download-search"><label><Search size={18}/><input type="search" aria-label={text('搜索模型', 'Search models')} placeholder={text('搜索模型', 'Search models')} value={search} onChange={event => { setSearch(event.target.value); setShowDetail(false); }}/>{search && <button type="button" className="model-download-clear" aria-label={text('清除搜索', 'Clear search')} onClick={() => setSearch('')}><X size={14}/></button>}</label><span>{text(`${scope === 'community' ? communityModels.length : filtered.length} 个模型`, `${scope === 'community' ? communityModels.length : filtered.length} models`)}</span></div>
         <div className="cat-scope" data-testid="catalog-scope"><Segmented ariaLabel={copy.scopeLabel} value={scope} onValueChange={value => { setScope(value as 'official' | 'community'); setShowDetail(false); }} options={[{ value: 'official', label: copy.scopeOfficial }, { value: 'community', label: copy.scopeCommunity }]}/>{scope === 'community' && <span className="cat-discovery" role="status">{copy.discovery[community.state]}{community.state !== 'loading' && <button type="button" onClick={() => void community.refresh()}>{copy.refresh}</button>}</span>}</div>{scope === 'community' && <p className="cat-scope-intro">{copy.communityIntro}</p>}{scope === 'community' ? <div className="model-download-models" aria-label={copy.scopeCommunity}>{communityModels.map(model => { const block = core.communityAvailability(model, packagePlatform); const status = block.downloadable ? '' : block.reason === 'orcaImport' ? text('ORCA 导入', 'ORCA import') : text('Mac 不可用', 'Not on Mac'); return <button key={model.id} type="button" className={`model-download-model${communityEntry?.id === model.id ? ' is-selected' : ''}${block.downloadable || block.reason === 'orcaImport' ? '' : ' cat-is-blocked'}`} aria-pressed={communityEntry?.id === model.id} onClick={() => { setCommunityId(model.id); setShowDetail(true); }}><span className="model-download-model-icon"><HardDrive size={24}/></span><span className="model-download-model-copy"><strong>{model.name}</strong><span><CommunityBadge model={model} copy={copy}/> {model.repo.split('/')[0]}</span><small>{text(`${model.quants.length} 个量化版本`, `${model.quants.length} ${model.quants.length === 1 ? 'quantization' : 'quantizations'}`)} · {Math.min(...model.quants.map(item => model.quantInfo[item]!.downloadGB))} GB{model.quants.length > 1 ? text(' 起', ' +') : ''}</small></span><span className="d2-catalog-status is-unknown"><span>{status}</span></span><ChevronRight size={17}/></button>; })}</div> : <div className="model-download-models" aria-label={text('模型目录', 'Model catalog')}>{filtered.map(model => <button key={model.id} ref={element => { if (element) rowRefs.current.set(model.id, element); else rowRefs.current.delete(model.id); }} type="button" className={`model-download-model${entry?.id === model.id ? ' is-selected' : ''}${changedRows.has(model.id) ? ' d2-flash' : ''}`} data-live-fit={rows[model.id]?.fit ?? 'unknown'} aria-pressed={entry?.id === model.id} onClick={() => selectModel(model.id)}><span className="model-download-model-icon"><HardDrive size={24}/></span><span className="model-download-model-copy"><strong>{model.name}{core.isExperimentalCatalogFamily(model.family) && <em className="qwen4-experimental-tag" data-testid={`${model.family}-list-badge`}>{text('实验性', 'Experimental')}</em>}</strong><span>{familyDescription(model.family, zh)}</span><small>{text(`${model.quants.length} 个量化版本`, `${model.quants.length} ${model.quants.length === 1 ? 'quantization' : 'quantizations'}`)} · {Math.min(...Object.values(model.quantInfo).map(value => value.downloadGB))} GB{model.quants.length > 1 ? text(' 起', ' +') : ''}</small></span><span className={`d2-catalog-status is-${rows[model.id]?.fit ?? 'unknown'}`}>{news[model.id] && <em className="d2-catalog-news">{news[model.id] === 'new' ? text('新', 'New') : text('已更新', 'Updated')}</em>}{rows[model.id]?.downloading ? <b className="d2-catalog-progress" role="progressbar" aria-label={text('下载进度', 'Download progress')} aria-valuenow={rows[model.id]?.progress !== undefined ? Math.round(rows[model.id]!.progress!) : undefined}><i style={{ width: `${rows[model.id]?.progress ?? 0}%` }}/>{rows[model.id]?.progress !== undefined ? `${Math.round(rows[model.id]!.progress!)}%` : text('下载中', 'Downloading')}</b> : rows[model.id]?.local ? <b className="is-local">{text('已下载', 'Downloaded')}</b> : rows[model.id]?.onDisk ? <b className="is-ondisk" data-testid="catalog-on-disk">{onboard.onDisk}</b> : rows[model.id]?.failed ? <b className="is-failed">{text('上次失败', 'Last attempt failed')}</b> : null}<span>{fitLabel(rows[model.id]?.fit)}{rows[model.id]?.bestQuant ? ` · ${rows[model.id]!.bestQuant}` : ''}</span></span><ChevronRight size={17}/></button>)}{blockedCatalog.length > 0 && <div className="cat-blocked" data-testid="catalog-mac-unavailable"><span className="cat-blocked-head">{packagePlatform === 'macos' ? copy.macUnavailableHeading : copy.unavailableHeading}</span>{blockedCatalog.map(model => <div key={model.id} className="cat-blocked-row" aria-disabled="true"><b>{model.name}</b><small>{model.quants.join(' · ')}</small></div>)}<MacBlockNotes models={blockedCatalog} platform={packagePlatform} gpus={gpus} copy={copy}/></div>}</div>}
@@ -237,10 +348,10 @@ export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallback
         {deepseek && <Deepseek41Panel language={language} quant={quant} memoryGB={machineMemoryGB} gpus={gpus} disk={disk.data} recommended={recommendedQuant}/>}
         {entry.fixedContext && !core.catalogContextLocked(entry, runtimeRelease) ? <Deepseek41ContextPreset language={language} quant={quant} context={context} disabled={submitting} onChange={value => setSelection({ context: value })}/> : entry.fixedContext ? <div className="model-download-preset is-locked" data-testid="fixed-context-preset"><Settings2 size={17}/><strong>{text('启动预设', 'Startup preset')}</strong><span>{core.formatContextTokens(entry.fixedContext, language)} {text('上下文（固定）· 图像关闭', 'context (fixed) · Images off')}</span><small>{text('此模型的安装器只支持 8K 文本，速度档与加载方式在“运行配置”中调整。', 'This installer supports 8K text only; set the speed and load mode in the run configuration.')}</small></div> : <details className="model-download-preset" key={entry.id}><summary><Settings2 size={17}/><strong>{text('启动预设', 'Startup preset')}</strong><span>{contextValid ? core.formatContextTokens(context, language) : '—'} {text('上下文', 'context')}{contextValid && core.isExtendedContext(context) ? text(' · 实验性', ' · experimental') : ''} · {images ? text('图像开启', 'Images on') : text('图像关闭', 'Images off')}</span><ChevronRight size={16}/></summary><div className="model-download-preset-body"><div className="model-download-context-presets" role="group" aria-label={text('常用上下文', 'Common contexts')}>{DOWNLOAD_CONTEXT_PRESETS.map(value => <button key={value} type="button" className={context === value ? 'is-selected' : undefined} aria-pressed={context === value} disabled={submitting} onClick={() => setSelection({ context: value })}>{core.formatContextTokens(value, language)}{core.isExtendedContext(value) && <small>{text('实验性', 'exp.')}</small>}</button>)}</div><label><span>{text('上下文长度', 'Context length')}</span><NumberField aria-label={text('上下文长度', 'Context length')} min={512} max={1048576} step={512} value={context} disabled={submitting} onChange={event => setSelection({ context: Number(event.target.value) })}/></label><label className="model-download-image-toggle"><span>{text('启用图像支持', 'Enable image support')}</span><Toggle ariaLabel={text('启用图像支持', 'Enable image support')} checked={images} disabled={!imagesAllowed || submitting} onCheckedChange={images => setSelection({ images })}/></label>{!hasVisionReader && entry.images && <p className="model-download-note" data-testid="model-download-no-vision">{core.engineVisionTextOnly(language)}</p>}{!contextValid && <p role="alert" className="model-download-error">{text('上下文需为 512–1,048,576 的整数。', 'Context must be an integer between 512 and 1,048,576.')}</p>}<p>{text('较长上下文和图像支持可能增加资源占用。', 'Longer context and image support may increase resource use.')}</p></div></details>}
         {contextValid && entry.family !== 'deepseek41' && <ContextExtensionNotice mode="setup" language={language} context={context} kv={context <= 8192 ? 'fp16' : 'int8'}/>}
-        <ResourceAssessmentPanel compact desktop={desktop} language={language} request={resourceRequest} unavailableReason={!runtime ? text('选择运行环境后可检查本机资源。', 'Choose a runtime to check local resources.') : !contextValid ? text('请填写有效的上下文长度后重新预估。', 'Enter a valid context length to estimate resources.') : saved.options.gpus === 'all' ? text('已选择全部 GPU，当前规则无法完整估算多卡配置。', 'All GPUs are selected. Current rules cannot fully estimate multi-GPU configurations.') : undefined} disk={disk.data} diskPending={disk.isPending && !!runtime && desktop && defaults.isSuccess} diskError={disk.error} onRefreshDisk={() => void disk.refetch()}/>
-      </div><footer className="model-download-submit"><div><span>{text('已选择', 'Selected')}: <strong>{quant} · {contextValid ? core.formatContextTokens(context, language) : '—'} · {images ? text('图像开启', 'Images on') : text('图像关闭', 'Images off')}</strong></span>{selectedOnDisk && <button type="button" className="primary" data-testid="use-downloaded-model" disabled={busy || submitting} title={selectedOnDisk.directory} onClick={() => useExisting(selectedOnDisk)}><HardDrive size={18}/>{onboard.useDirect} · {onboard.noRedownload}</button>}<button type="button" className={selectedOnDisk ? undefined : 'primary'} disabled={!desktop || !runtime?.installDir || busy || submitting || settingsOpen || !defaults.isSuccess || !contextValid || releaseBlocked || engineBlocked || disk.isPending || disk.isError || disk.data?.status !== 'ready'} onClick={() => void prepare()}><Download size={18}/>{submitting ? text('正在检查并提交…', 'Checking and submitting…') : `${text('下载并准备', 'Download and prepare')} · ${info?.downloadGB ?? '—'} GB`}</button></div>{error && <p role="alert" className="model-download-error">{error}</p>}{releaseBlocked && <p role="alert" className="model-download-error" data-testid="release-gate-error">{text(`此模型需要 Strata ${releaseGate!.minRelease} 或更新版本（当前：${runtimeRelease ?? '未知'}）。请先更新 Strata。`, `This model needs Strata ${releaseGate!.minRelease} or newer (current: ${runtimeRelease ?? 'unknown'}). Update Strata first.`)}</p>}{!releaseBlocked && engineBlocked && <p role="alert" className="model-download-error">{text(`此模型需要引擎 ${engineGate!.minEngine} 或更新（当前：${runtimeVersion ?? '未知'}）。请先更新 Strata。`, `This model needs engine ${engineGate!.minEngine} or newer (current: ${runtimeVersion ?? 'unknown'}). Update Strata first.`)}</p>}<p>{!desktop ? text('需要桌面后台执行模型准备。', 'Preparing models requires the desktop backend.') : busy ? text('请等待当前操作完成后再准备模型。', 'Wait for the current operation before preparing a model.') : releaseBlocked ? text('Strata 版本不足，无法准备此模型。', 'Strata release too old to prepare this model.') : engineBlocked ? text('引擎版本不足，无法准备此模型。', 'Engine too old to prepare this model.') : text('下载 → 打包 → 生成配置，完成后在“我的模型”手动启用。', 'Download → pack → create configuration. Enable it from My models when ready.')}</p></footer></div> : <div className="model-download-no-detail" aria-hidden="true"><HardDrive size={32}/></div>}
+        <ResourceAssessmentPanel compact desktop={desktop} language={language} request={resourceRequest} unavailableReason={resourceUnavailableReason} disk={disk.data} diskPending={disk.isPending && !!runtime && desktop && defaults.isSuccess} diskError={disk.error} diskUncheckedReason={diskUncheckedReason} onRefreshDisk={() => void disk.refetch()}/>
+      </div><footer className="model-download-submit"><div><span>{text('已选择', 'Selected')}: <strong>{quant} · {contextValid ? core.formatContextTokens(context, language) : '—'} · {images ? text('图像开启', 'Images on') : text('图像关闭', 'Images off')}</strong></span>{selectedOnDisk && <button type="button" className="primary" data-testid="use-downloaded-model" disabled={busy || submitting} title={selectedOnDisk.directory} onClick={() => useExisting(selectedOnDisk)}><HardDrive size={18}/>{onboard.useDirect} · {onboard.noRedownload}</button>}<button type="button" className={selectedOnDisk ? undefined : 'primary'} data-testid="model-download-prepare-btn" disabled={prepareStatus.kind !== 'ready'} onClick={() => void prepare()}><Download size={18}/>{submitting ? text('正在检查并提交…', 'Checking and submitting…') : `${text('下载并准备', 'Download and prepare')} · ${info?.downloadGB ?? '—'} GB`}</button></div>{error && <p role="alert" className="model-download-error">{error}</p>}{releaseBlocked && <p role="alert" className="model-download-error" data-testid="release-gate-error">{text(`此模型需要 Strata ${releaseGate!.minRelease} 或更新版本（当前：${runtimeRelease ?? '未知'}）。请先更新 Strata。`, `This model needs Strata ${releaseGate!.minRelease} or newer (current: ${runtimeRelease ?? 'unknown'}). Update Strata first.`)}</p>}{!releaseBlocked && engineBlocked && <p role="alert" className="model-download-error">{text(`此模型需要引擎 ${engineGate!.minEngine} 或更新（当前：${runtimeVersion ?? '未知'}）。请先更新 Strata。`, `This model needs engine ${engineGate!.minEngine} or newer (current: ${runtimeVersion ?? 'unknown'}). Update Strata first.`)}</p>}<p data-testid="model-download-prepare-status" data-reason={prepareStatus.kind} role={prepareStatus.role} className={prepareStatus.role === 'alert' ? 'model-download-error' : undefined}>{prepareStatus.message}</p></footer></div> : <div className="model-download-no-detail" aria-hidden="true"><HardDrive size={32}/></div>}
     </div>}
-    {onLocalSetup && source === 'existing' && <div ref={localSection} className="model-source-existing" data-testid="existing-model-section"><ExistingModelPanel language={language} key={prefill?.key ?? 'manual'} initialPath={prefill?.directory} initialGroupId={prefill?.groupId} desktop={desktop} runtime={runtime} runtimeVersion={runtimeVersion} hasVisionReader={hasVisionReader} busy={busy} options={saved.options} windows={windows} onChooseDirectory={onChooseDirectory} onChooseFile={onChooseFile} onSetup={onLocalSetup} onOrcaImport={onOrcaImport}/></div>}
+    {onLocalSetup && source === 'existing' && <div ref={localSection} tabIndex={-1} className="model-source-existing" data-testid="existing-model-section">{existingNotice && <p className="model-source-existing-notice" role="status" data-testid="existing-model-switch-notice">{existingNotice}</p>}<ExistingModelPanel language={language} key={prefill?.key ?? 'manual'} initialPath={prefill?.directory} initialGroupId={prefill?.groupId} desktop={desktop} runtime={runtime} runtimeVersion={runtimeVersion} hasVisionReader={hasVisionReader} busy={busy} options={saved.options} windows={windows} onChooseDirectory={onChooseDirectory} onChooseFile={onChooseFile} onSetup={onLocalSetup} onOrcaImport={onOrcaImport}/></div>}
     <details className="model-download-existing" onToggle={event => setExistingOpen(event.currentTarget.open)}><summary>{text('已有模型与兼容性检查', 'Existing models and compatibility')}</summary><div className="model-download-existing-actions"><p>{text('导入已有配置，或检查其它模型文件是否可用于当前环境。', 'Import an existing configuration, or check model-file compatibility with this runtime.')}</p><button type="button" disabled={!desktop || busy} onClick={() => void importConfig()}><FolderOpen size={16}/>{text('导入配置', 'Import configuration')}</button></div>{existingOpen && <><ModelInspectPanel key={runtime?.id ?? 'none'} language={language} desktop={desktop} installationId={runtime?.id} disabled={busy} onInspect={core.inspectModel} onChooseTarget={onChooseFile}/><div className="model-download-local-heading"><strong>{text('本地模型配置', 'Local model configurations')}</strong><button type="button" disabled={!desktop || !runtime?.installDir || localModels.isFetching} onClick={() => void localModels.refetch()}><RefreshCw size={14}/>{text('重新扫描', 'Rescan')}</button></div>{localModels.isError ? <p role="alert" className="model-download-error">{core.normalizeError(localModels.error).message}</p> : localModels.isPending && runtime ? <p>{text('正在读取…', 'Loading…')}</p> : localModels.data?.length ? <ul className="model-download-local-list">{localModels.data.map(model => <li key={model.configPath}><div><strong>{model.name}</strong><code>{model.configPath}</code></div><button type="button" disabled={busy} onClick={() => void onImportConfig(model.configPath, runtime)}>{text('导入配置', 'Import configuration')}</button></li>)}</ul> : <p>{text('所选运行环境没有可识别的本地模型配置。', 'No local model configurations were found in this runtime.')}</p>}</>}</details>
     {onOrcaImport && <details ref={orcaSection} className="model-download-orca" data-testid="orca-import-section" onToggle={event => setOrcaOpen(event.currentTarget.open)}><summary>{(orcaCopy[language] ?? orcaCopy.en).title}<span className="orca-import-badge" data-testid="orca-import-badge">{(orcaCopy[language] ?? orcaCopy.en).badge}</span></summary>{orcaOpen && <OrcaImportPanel language={language} desktop={desktop} runtime={runtime} busy={busy} options={saved.options} onChooseFile={onChooseFile} onImport={onOrcaImport}/>}</details>}
     {settingsOpen && <ModelDownloadSettingsDialog value={runtimeOverride ? { ...saved, runtime: runtimeOverride } : saved} runtimes={runtimeChoices} effectiveRuntime={runtime} modelDirectory={modelDirectory} language={language} desktop={desktop} onChooseDirectory={onChooseDirectory} onSave={saveDefaults} onClose={() => setSettingsOpen(false)} onDirtyChange={onDirtyChange} onSaveDraftReady={onSaveDraftReady}/>}
