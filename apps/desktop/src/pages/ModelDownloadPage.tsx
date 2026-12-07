@@ -147,11 +147,11 @@ export function resolveModelDownloadPrepareStatus(input: {
     return { kind: 'disk-error', role: 'alert', message: detail ? text(`磁盘空间检查失败：${detail}`, `Disk space check failed: ${detail}`) : text('磁盘空间检查失败，请重试。', 'Disk space check failed. Please try again.') };
   }
   if (input.disk?.status === 'insufficient') {
-    const reason = input.disk.reason?.trim();
+    const reason = core.setupDiskReasonText(input.disk, zh);
     return { kind: 'disk-insufficient', role: 'alert', message: reason ? text(`磁盘空间不足：${reason}`, `Insufficient disk space: ${reason}`) : text('磁盘空间不足，请检查存储位置或清理空间。', 'Insufficient disk space. Check the storage location or free up space.') };
   }
   if (input.disk?.status !== 'ready') {
-    const reason = input.disk?.reason?.trim();
+    const reason = core.setupDiskReasonText(input.disk, zh);
     return { kind: 'disk-unknown', role: 'alert', message: reason ? text(`无法核验磁盘空间：${reason}`, `Unable to verify disk space: ${reason}`) : text('无法核验磁盘空间，请检查存储目录权限或挂载状态。', 'Unable to verify disk space. Check storage directory permissions or mount status.') };
   }
   return { kind: 'ready', message: text('下载 → 打包 → 生成配置，完成后在“我的模型”手动启用。', 'Download → pack → create configuration. Enable it from My models when ready.') };

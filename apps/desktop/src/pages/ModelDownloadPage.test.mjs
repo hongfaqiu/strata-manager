@@ -17,6 +17,7 @@ function loadTs(relPath, deps = {}) {
 
 const officialSetup = loadTs('../../../../packages/core/src/official-setup.ts');
 const modelDownload = loadTs('../../../../packages/core/src/model-download.ts', { './catalog': catalog, './official-setup': officialSetup });
+const setupDisk = loadTs('../../../../packages/core/src/setup-disk.ts');
 
 const jsx = (type, props) => ({ type, props: props ?? {} });
 const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...[tree.props?.children].flat(Infinity).flatMap(nodes)];
@@ -72,6 +73,7 @@ function makePageFixture({ defaultsQuery, diskQuery, downloadedModels = [] } = {
   const coreStub = {
     ...catalog,
     ...modelDownload,
+    ...setupDisk,
     runtimePackagePlatform: () => 'windows',
     filterCatalogForPlatform: items => items,
     officialFamilyBlock: () => undefined,
@@ -296,18 +298,44 @@ test('ModelDownloadPage footer shows actionable bilingual blocked reasons and on
       role: 'alert',
     },
     {
-      name: 'disk insufficient shows Rust reason',
-      diskQuery: { data: { ...readyDisk, status: 'insufficient', reason: 'D:\\ 可用 12.00 GB，预计还需 40.00 GB。' } },
+      name: 'disk insufficient shows structured localized reason in zh and en',
+      diskQuery: {
+        data: {
+          ...readyDisk,
+          status: 'insufficient',
+          reason: 'D:\\ 可用 12.00 GB，预计还需 40.00 GB。',
+          reasonCodes: ['insufficient'],
+          reasonDetails: [{ kind: 'insufficientVolume', volume: 'D:\\', availableBytes: 12e9, requiredBytes: 40e9 }],
+        },
+      },
       zh: /磁盘空间不足：D:\\ 可用 12\.00 GB，预计还需 40\.00 GB。/,
-      en: /Insufficient disk space: D:\\ 可用 12\.00 GB，预计还需 40\.00 GB。/,
+      en: /Insufficient disk space: D:\\ has 12\.00 GB free, 40\.00 GB more needed\./,
+      enNoCjk: true,
       kind: 'disk-insufficient',
       role: 'alert',
     },
     {
-      name: 'disk unknown shows Rust reason',
-      diskQuery: { data: { ...readyDisk, status: 'unknown', reason: '无法读取分区可用空间（权限不足）' } },
-      zh: /无法核验磁盘空间：无法读取分区可用空间（权限不足）/,
-      en: /Unable to verify disk space: 无法读取分区可用空间（权限不足）/,
+      name: 'disk unknown shows structured localized reason in zh and en',
+      diskQuery: {
+        data: {
+          ...readyDisk,
+          status: 'unknown',
+          reason: '无法读取目标磁盘容量；可能未挂载或当前用户无权限',
+          reasonCodes: ['unreadable'],
+          reasonDetails: [{ kind: 'unreadableVolume', directory: 'D:\\Strata\\data', cause: 'permissionDenied', errno: 13 }],
+        },
+      },
+      zh: /无法核验磁盘空间：无法读取目标磁盘容量（D:\\Strata\\data，权限不足，错误码 13）。/,
+      en: /Unable to verify disk space: Could not read free space on D:\\Strata\\data \(permission denied, errno 13\)\./,
+      enNoCjk: true,
+      kind: 'disk-unknown',
+      role: 'alert',
+    },
+    {
+      name: 'disk unknown falls back to legacy reason when structured fields are absent',
+      diskQuery: { data: { ...readyDisk, status: 'unknown', reason: 'legacy backend reason' } },
+      zh: /无法核验磁盘空间：legacy backend reason/,
+      en: /Unable to verify disk space: legacy backend reason/,
       kind: 'disk-unknown',
       role: 'alert',
     },
@@ -324,6 +352,9 @@ test('ModelDownloadPage footer shows actionable bilingual blocked reasons and on
       assert.equal(status.props.role, scenario.role, `${scenario.name} (${language}): expected ARIA role`);
       const footerText = textOf(status);
       assert.match(footerText, language === 'zh-CN' ? scenario.zh : scenario.en, `${scenario.name} (${language}): footer reason text`);
+      if (language === 'en' && scenario.enNoCjk) {
+        assert.doesNotMatch(footerText, /[\u4e00-\u9fff]/, `${scenario.name} (en): must not contain CJK characters`);
+      }
       assert.doesNotMatch(footerText, readyZh, `${scenario.name} (${language}): must not show zh ready text while disabled`);
       assert.doesNotMatch(footerText, readyEn, `${scenario.name} (${language}): must not show en ready text while disabled`);
     }
@@ -447,27 +478,38 @@ test('DownloadedModelsCard displays a visible bilingual reason when disabled and
   }
 });
 
-test('SetupDiskStatus surfaces data.reason directly in the alert for both unknown and insufficient statuses', () => {
-  const module = { exports: {} };
-  vm.runInNewContext(setupDiskSource, {
-    module,
-    exports: module.exports,
-    require: name => {
-      if (name.endsWith('.css')) return {};
-      if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
-      if (name === 'lucide-react') return new Proxy({}, { get: (_, prop) => String(prop) });
-      if (name === 'react-i18next') return { useTranslation: () => ({ t: key => key, i18n: { language: 'zh-CN' } }) };
-      return {};
-    },
-  });
-  for (const [status, reason] of [['unknown', 'mount point unreadable'], ['insufficient', 'D:\\ 可用 5 GB，还需 40 GB']]) {
-    const tree = module.exports.SetupDiskStatus({
-      data: { ...readyDisk, status, reason },
-      pending: false,
-      onRefresh: () => {},
+test('SetupDiskStatus localizes structured disk reasons in zh and en and falls back to legacy reason', () => {
+  const renderWithLang = (language, data) => {
+    const module = { exports: {} };
+    vm.runInNewContext(setupDiskSource, {
+      module,
+      exports: module.exports,
+      require: name => {
+        if (name.endsWith('.css')) return {};
+        if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
+        if (name === 'lucide-react') return new Proxy({}, { get: (_, prop) => String(prop) });
+        if (name === 'react-i18next') return { useTranslation: () => ({ t: key => key, i18n: { language } }) };
+        if (name === '@strata-manager/core') return setupDisk;
+        return {};
+      },
     });
+    return module.exports.SetupDiskStatus({ data, pending: false, onRefresh: () => {} });
+  };
+  for (const [status, reason] of [['unknown', 'mount point unreadable'], ['insufficient', 'D:\\ 可用 5 GB，还需 40 GB']]) {
+    const tree = renderWithLang('zh-CN', { ...readyDisk, status, reason });
     const alert = nodes(tree).find(node => node.props?.role === 'alert');
     assert.ok(alert, `${status}: alert must exist`);
     assert.match(textOf(alert), new RegExp(reason.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
   }
+  const enTree = renderWithLang('en', {
+    ...readyDisk,
+    status: 'insufficient',
+    reason: 'D:\\ 可用 18.20 GB，预计还需 40.50 GB。',
+    reasonCodes: ['insufficient'],
+    reasonDetails: [{ kind: 'insufficientVolume', volume: 'D:\\', availableBytes: 18.2e9, requiredBytes: 40.5e9 }],
+  });
+  const enAlert = nodes(enTree).find(node => node.props?.role === 'alert');
+  assert.ok(enAlert);
+  assert.match(textOf(enAlert), /D:\\ has 18\.20 GB free, 40\.50 GB more needed\./);
+  assert.doesNotMatch(textOf(enAlert), /[\u4e00-\u9fff]/);
 });

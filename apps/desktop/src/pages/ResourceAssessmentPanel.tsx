@@ -82,13 +82,14 @@ export function ResourceAssessmentPanel({ request, language, desktop = core.isDe
       </>;
   const diskStatus = !desktop ? 'unknown' : diskPending ? 'pending' : diskError ? 'error' : disk?.status ?? 'unchecked';
   const diskLabels = { unknown: t('未知', 'Unknown'), pending: t('检查中…', 'Checking…'), error: t('检查失败', 'Check failed'), ready: t('充足', 'Sufficient'), insufficient: t('不足', 'Insufficient'), unchecked: t('未检查', 'Not checked') };
+  const diskReason = core.setupDiskReasonText(disk, zh);
   const diskNote = !desktop ? undefined
     : diskStatus === 'error'
       ? { role: 'alert' as const, tone: 'error' as const, text: `${t('磁盘空间检查失败：', 'Disk space check failed: ')}${core.normalizeError(diskError).message}` }
     : diskStatus === 'insufficient'
-      ? { role: 'alert' as const, tone: 'warn' as const, text: disk?.reason?.trim() ? `${t('磁盘空间不足：', 'Insufficient disk space: ')}${disk.reason.trim()}` : t('磁盘空间不足，请检查存储位置或清理空间。', 'Insufficient disk space. Check the storage location or free up space.') }
+      ? { role: 'alert' as const, tone: 'warn' as const, text: diskReason ? `${t('磁盘空间不足：', 'Insufficient disk space: ')}${diskReason}` : t('磁盘空间不足，请检查存储位置或清理空间。', 'Insufficient disk space. Check the storage location or free up space.') }
     : diskStatus === 'unknown'
-      ? { role: 'alert' as const, tone: 'warn' as const, text: disk?.reason?.trim() ? `${t('无法核验磁盘空间：', 'Unable to verify disk space: ')}${disk.reason.trim()}` : t('无法核验磁盘空间，请检查存储目录权限或挂载状态。', 'Unable to verify disk space. Check storage directory permissions or mount status.') }
+      ? { role: 'alert' as const, tone: 'warn' as const, text: diskReason ? `${t('无法核验磁盘空间：', 'Unable to verify disk space: ')}${diskReason}` : t('无法核验磁盘空间，请检查存储目录权限或挂载状态。', 'Unable to verify disk space. Check storage directory permissions or mount status.') }
     : diskStatus === 'unchecked' && diskUncheckedReason
       ? { role: 'status' as const, tone: 'muted' as const, text: diskUncheckedReason }
     : undefined;

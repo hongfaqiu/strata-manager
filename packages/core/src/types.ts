@@ -337,6 +337,38 @@ export interface SetupDiskVolume {
   requiredAdditionalBytesEstimate: number;
 }
 
+export type SetupDiskReasonCode =
+  | 'ready'
+  | 'insufficient'
+  | 'unreadable'
+  | 'readOnly'
+  | 'directoryUnreadable'
+  | 'notAbsolute'
+  | 'notDirectory'
+  | 'noMount'
+  | 'zeroCapacity'
+  | 'backends'
+  | 'configuration';
+
+export type UnreadableVolumeCause =
+  | 'permissionDenied'
+  | 'readOnly'
+  | 'zeroCapacity'
+  | 'noMount'
+  | 'io';
+
+export type DirectoryUnreadableCause =
+  | 'notAbsolute'
+  | 'notDirectory'
+  | 'io';
+
+export type SetupDiskReasonDetail =
+  | { kind: 'insufficientVolume'; volume: string; availableBytes: number; requiredBytes: number }
+  | { kind: 'unreadableVolume'; directory: string; volume?: string | null; cause: UnreadableVolumeCause; errno?: number | null }
+  | { kind: 'directoryUnreadable'; directory: string; cause: DirectoryUnreadableCause; errno?: number | null }
+  | { kind: 'backends'; message: string }
+  | { kind: 'configuration'; message: string };
+
 export interface SetupDiskPreflight {
   status: 'ready' | 'insufficient' | 'unknown';
   dataDirectory: string;
@@ -347,6 +379,8 @@ export interface SetupDiskPreflight {
   estimate: true;
   volumes: SetupDiskVolume[];
   reason: string;
+  reasonCodes?: SetupDiskReasonCode[];
+  reasonDetails?: SetupDiskReasonDetail[];
   source: string;
 }
 

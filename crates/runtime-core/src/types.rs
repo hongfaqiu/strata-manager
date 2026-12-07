@@ -81,6 +81,74 @@ pub struct SetupDiskVolume {
     pub required_additional_bytes_estimate: u64,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SetupDiskReason {
+    Ready,
+    Insufficient,
+    Unreadable,
+    ReadOnly,
+    DirectoryUnreadable,
+    NotAbsolute,
+    NotDirectory,
+    NoMount,
+    ZeroCapacity,
+    Backends,
+    Configuration,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum UnreadableVolumeCause {
+    PermissionDenied,
+    ReadOnly,
+    ZeroCapacity,
+    NoMount,
+    Io,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DirectoryUnreadableCause {
+    NotAbsolute,
+    NotDirectory,
+    Io,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum SetupDiskReasonDetail {
+    InsufficientVolume {
+        volume: String,
+        available_bytes: u64,
+        required_bytes: u64,
+    },
+    UnreadableVolume {
+        directory: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        volume: Option<String>,
+        cause: UnreadableVolumeCause,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        errno: Option<i32>,
+    },
+    DirectoryUnreadable {
+        directory: String,
+        cause: DirectoryUnreadableCause,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        errno: Option<i32>,
+    },
+    Backends {
+        message: String,
+    },
+    Configuration {
+        message: String,
+    },
+}
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SetupDiskPreflight {
@@ -93,6 +161,8 @@ pub struct SetupDiskPreflight {
     pub estimate: bool,
     pub volumes: Vec<SetupDiskVolume>,
     pub reason: String,
+    pub reason_codes: Vec<SetupDiskReason>,
+    pub reason_details: Vec<SetupDiskReasonDetail>,
     pub source: String,
 }
 
