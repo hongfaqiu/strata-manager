@@ -773,6 +773,8 @@ fn prepare_plan(
                 })
                 .collect(),
             reason: String::new(),
+            reason_codes: vec![],
+            reason_details: vec![],
             source: SOURCE.into(),
         },
         data_directory: data,
@@ -781,26 +783,204 @@ fn prepare_plan(
     })
 }
 
-fn existing_ancestor(path: &Path) -> Result<PathBuf, String> {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum SpaceError {
+    NotAbsolute {
+        directory: String,
+    },
+    NotDirectory {
+        directory: String,
+    },
+    DirectoryIo {
+        directory: String,
+        errno: Option<i32>,
+        message: String,
+    },
+    ReadOnly {
+        directory: String,
+        volume: Option<String>,
+    },
+    ZeroCapacity {
+        directory: String,
+        volume: Option<String>,
+    },
+    NoMount {
+        directory: String,
+    },
+    #[cfg_attr(not(unix), allow(dead_code))]
+    Unreadable {
+        directory: String,
+        volume: Option<String>,
+        cause: UnreadableVolumeCause,
+        errno: Option<i32>,
+        message: String,
+    },
+}
+
+impl SpaceError {
+    pub(crate) fn reason_code(&self) -> SetupDiskReason {
+        match self {
+            Self::NotAbsolute { .. } => SetupDiskReason::NotAbsolute,
+            Self::NotDirectory { .. } => SetupDiskReason::NotDirectory,
+            Self::DirectoryIo { .. } => SetupDiskReason::DirectoryUnreadable,
+            Self::ReadOnly { .. } => SetupDiskReason::ReadOnly,
+            Self::ZeroCapacity { .. } => SetupDiskReason::ZeroCapacity,
+            Self::NoMount { .. } => SetupDiskReason::NoMount,
+            Self::Unreadable { cause, .. } => match cause {
+                UnreadableVolumeCause::ReadOnly => SetupDiskReason::ReadOnly,
+                UnreadableVolumeCause::ZeroCapacity => SetupDiskReason::ZeroCapacity,
+                UnreadableVolumeCause::NoMount => SetupDiskReason::NoMount,
+                UnreadableVolumeCause::PermissionDenied | UnreadableVolumeCause::Io => {
+                    SetupDiskReason::Unreadable
+                }
+            },
+        }
+    }
+
+    pub(crate) fn reason_detail(&self) -> SetupDiskReasonDetail {
+        match self {
+            Self::NotAbsolute { directory } => SetupDiskReasonDetail::DirectoryUnreadable {
+                directory: directory.clone(),
+                cause: DirectoryUnreadableCause::NotAbsolute,
+                errno: None,
+            },
+            Self::NotDirectory { directory } => SetupDiskReasonDetail::DirectoryUnreadable {
+                directory: directory.clone(),
+                cause: DirectoryUnreadableCause::NotDirectory,
+                errno: None,
+            },
+            Self::DirectoryIo {
+                directory, errno, ..
+            } => SetupDiskReasonDetail::DirectoryUnreadable {
+                directory: directory.clone(),
+                cause: DirectoryUnreadableCause::Io,
+                errno: *errno,
+            },
+            Self::ReadOnly { directory, volume } => SetupDiskReasonDetail::UnreadableVolume {
+                directory: directory.clone(),
+                volume: volume.clone(),
+                cause: UnreadableVolumeCause::ReadOnly,
+                errno: None,
+            },
+            Self::ZeroCapacity { directory, volume } => SetupDiskReasonDetail::UnreadableVolume {
+                directory: directory.clone(),
+                volume: volume.clone(),
+                cause: UnreadableVolumeCause::ZeroCapacity,
+                errno: None,
+            },
+            Self::NoMount { directory } => SetupDiskReasonDetail::UnreadableVolume {
+                directory: directory.clone(),
+                volume: None,
+                cause: UnreadableVolumeCause::NoMount,
+                errno: None,
+            },
+            Self::Unreadable {
+                directory,
+                volume,
+                cause,
+                errno,
+                ..
+            } => SetupDiskReasonDetail::UnreadableVolume {
+                directory: directory.clone(),
+                volume: volume.clone(),
+                cause: cause.clone(),
+                errno: *errno,
+            },
+        }
+    }
+
+    fn with_directory(mut self, path: &Path) -> Self {
+        let dir = path.to_string_lossy().into_owned();
+        match &mut self {
+            Self::ReadOnly { directory, .. }
+            | Self::ZeroCapacity { directory, .. }
+            | Self::NoMount { directory }
+            | Self::Unreadable { directory, .. } => *directory = dir,
+            Self::NotAbsolute { .. } | Self::NotDirectory { .. } | Self::DirectoryIo { .. } => {}
+        }
+        self
+    }
+
+    fn with_default_directory(mut self, fallback: &str) -> Self {
+        match &mut self {
+            Self::NotAbsolute { directory }
+            | Self::NotDirectory { directory }
+            | Self::DirectoryIo { directory, .. }
+            | Self::ReadOnly { directory, .. }
+            | Self::ZeroCapacity { directory, .. }
+            | Self::NoMount { directory }
+            | Self::Unreadable { directory, .. } => {
+                if directory.is_empty() {
+                    *directory = fallback.to_owned();
+                }
+            }
+        }
+        self
+    }
+}
+
+impl std::fmt::Display for SpaceError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAbsolute { .. } => f.write_str("准备目录必须为绝对路径"),
+            Self::NotDirectory { directory } => write!(f, "准备路径不是目录: {directory}"),
+            Self::DirectoryIo { message, .. } => f.write_str(message),
+            Self::ReadOnly { .. } => f.write_str("目标磁盘为只读；无法写入准备文件"),
+            Self::ZeroCapacity { .. } => {
+                f.write_str("无法读取目标磁盘容量；可能未挂载或当前用户无权限")
+            }
+            Self::NoMount { .. } => f.write_str("找不到目标目录对应的磁盘挂载"),
+            Self::Unreadable { message, .. } => f.write_str(message),
+        }
+    }
+}
+
+impl From<SpaceError> for String {
+    fn from(error: SpaceError) -> Self {
+        error.to_string()
+    }
+}
+
+fn existing_ancestor(path: &Path) -> Result<PathBuf, SpaceError> {
     if !path.is_absolute() {
-        return Err("准备目录必须为绝对路径".into());
+        return Err(SpaceError::NotAbsolute {
+            directory: path.to_string_lossy().into_owned(),
+        });
     }
     let mut current = path;
     loop {
         match fs::metadata(current) {
             Ok(meta) if meta.is_dir() => {
-                return dunce::canonicalize(current).map_err(|e| e.to_string())
+                return dunce::canonicalize(current).map_err(|e| SpaceError::DirectoryIo {
+                    directory: current.to_string_lossy().into_owned(),
+                    errno: e.raw_os_error(),
+                    message: e.to_string(),
+                })
             }
-            Ok(_) => return Err(format!("准备路径不是目录: {}", current.display())),
+            Ok(_) => {
+                return Err(SpaceError::NotDirectory {
+                    directory: current.to_string_lossy().into_owned(),
+                })
+            }
             Err(error) if error.kind() == ErrorKind::NotFound => {
-                current = current.parent().ok_or("准备目录没有可访问的父目录")?
+                current = current.parent().ok_or_else(|| SpaceError::DirectoryIo {
+                    directory: path.to_string_lossy().into_owned(),
+                    errno: None,
+                    message: "准备目录没有可访问的父目录".into(),
+                })?
             }
-            Err(error) => return Err(format!("无法读取准备目录 {}: {error}", current.display())),
+            Err(error) => {
+                return Err(SpaceError::DirectoryIo {
+                    directory: current.to_string_lossy().into_owned(),
+                    errno: error.raw_os_error(),
+                    message: format!("无法读取准备目录 {}: {error}", current.display()),
+                })
+            }
         }
     }
 }
 
-pub(crate) fn read_space(path: &Path) -> Result<(PathBuf, u64), String> {
+pub(crate) fn read_space(path: &Path) -> Result<(PathBuf, u64), SpaceError> {
     let target = existing_ancestor(path)?;
     #[cfg(unix)]
     {
@@ -808,26 +988,17 @@ pub(crate) fn read_space(path: &Path) -> Result<(PathBuf, u64), String> {
         // writable Data volume behind a firmlink, while the only listed mount that prefixes
         // it is the sealed read-only system volume "/", so a mount-table lookup reported
         // "read-only" and the UI showed "free space unknown".
-        let space = unix_space(&target)?;
+        let space = unix_space(&target).map_err(|err| err.with_directory(path))?;
         let mount = space
             .mount
             .clone()
             .or_else(|| listed_mount(&target).map(|(mount, _)| mount))
             .unwrap_or_else(|| target.clone());
-        space_result(mount, space)
+        space_result(mount, space).map_err(|err| err.with_directory(path))
     }
     #[cfg(not(unix))]
     {
-        let (mount, disk) = listed_mount(&target).ok_or("找不到目标目录对应的磁盘挂载")?;
-        space_result(
-            mount,
-            Space {
-                total: disk.total,
-                available: disk.available,
-                read_only: disk.read_only,
-                mount: None,
-            },
-        )
+        mount_space_result(path, listed_mount(&target))
     }
 }
 
@@ -841,12 +1012,30 @@ pub(crate) struct Space {
     pub mount: Option<PathBuf>,
 }
 
-pub(crate) fn space_result(mount: PathBuf, space: Space) -> Result<(PathBuf, u64), String> {
+#[cfg_attr(unix, allow(dead_code))]
+pub(crate) fn mount_space_result(
+    directory: &Path,
+    mounted: Option<(PathBuf, Space)>,
+) -> Result<(PathBuf, u64), SpaceError> {
+    let (mount, space) = mounted.ok_or_else(|| SpaceError::NoMount {
+        directory: directory.to_string_lossy().into_owned(),
+    })?;
+    space_result(mount, space).map_err(|err| err.with_directory(directory))
+}
+
+pub(crate) fn space_result(mount: PathBuf, space: Space) -> Result<(PathBuf, u64), SpaceError> {
+    let mount_str = mount.to_string_lossy().into_owned();
     if space.total == 0 {
-        return Err("无法读取目标磁盘容量；可能未挂载或当前用户无权限".into());
+        return Err(SpaceError::ZeroCapacity {
+            directory: mount_str.clone(),
+            volume: Some(mount_str),
+        });
     }
     if space.read_only {
-        return Err("目标磁盘为只读；无法写入准备文件".into());
+        return Err(SpaceError::ReadOnly {
+            directory: mount_str.clone(),
+            volume: Some(mount_str),
+        });
     }
     Ok((mount, space.available))
 }
@@ -882,16 +1071,30 @@ fn listed_mount(target: &Path) -> Option<(PathBuf, Space)> {
 #[cfg(unix)]
 // statvfs field widths differ between Linux and macOS, so the casts are needed on one of them.
 #[allow(clippy::unnecessary_cast)]
-fn unix_space(target: &Path) -> Result<Space, String> {
+fn unix_space(target: &Path) -> Result<Space, SpaceError> {
     use std::os::unix::ffi::OsStrExt;
-    let path = std::ffi::CString::new(target.as_os_str().as_bytes())
-        .map_err(|_| "目标目录路径包含空字符".to_owned())?;
+    let path = std::ffi::CString::new(target.as_os_str().as_bytes()).map_err(|_| {
+        SpaceError::DirectoryIo {
+            directory: target.to_string_lossy().into_owned(),
+            errno: None,
+            message: "目标目录路径包含空字符".to_owned(),
+        }
+    })?;
     let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
     if unsafe { libc::statvfs(path.as_ptr(), &mut stat) } != 0 {
-        return Err(format!(
-            "无法读取目标磁盘容量：{} / Cannot read free space",
-            std::io::Error::last_os_error()
-        ));
+        let err = std::io::Error::last_os_error();
+        let cause = if err.kind() == ErrorKind::PermissionDenied {
+            UnreadableVolumeCause::PermissionDenied
+        } else {
+            UnreadableVolumeCause::Io
+        };
+        return Err(SpaceError::Unreadable {
+            directory: target.to_string_lossy().into_owned(),
+            volume: None,
+            cause,
+            errno: err.raw_os_error(),
+            message: format!("无法读取目标磁盘容量：{err} / Cannot read free space"),
+        });
     }
     let unit = if stat.f_frsize > 0 {
         stat.f_frsize as u64
@@ -922,9 +1125,12 @@ fn statfs_mount(_path: &std::ffi::CStr) -> Option<PathBuf> {
     None
 }
 
-pub(crate) fn measure(plan: &mut Plan, reader: impl Fn(&Path) -> Result<(PathBuf, u64), String>) {
+pub(crate) fn measure(
+    plan: &mut Plan,
+    reader: impl Fn(&Path) -> Result<(PathBuf, u64), SpaceError>,
+) {
     let mut grouped: Vec<SetupDiskVolume> = vec![];
-    let mut errors = vec![];
+    let mut errors: Vec<SpaceError> = vec![];
     for mut volume in plan.report.volumes.drain(..) {
         match reader(Path::new(&volume.directory)) {
             Ok((mount, available)) => {
@@ -945,62 +1151,144 @@ pub(crate) fn measure(plan: &mut Plan, reader: impl Fn(&Path) -> Result<(PathBuf
                 }
             }
             Err(error) => {
-                errors.push(error);
+                errors.push(error.with_default_directory(&volume.directory));
                 grouped.push(volume);
             }
         }
     }
     plan.report.volumes = grouped;
-    if !errors.is_empty() {
-        plan.report.status = "unknown".into();
-        plan.report.reason = errors.join("；");
-        return;
-    }
-    let low: Vec<_> = plan
+
+    let low_details: Vec<SetupDiskReasonDetail> = plan
         .report
         .volumes
         .iter()
-        .filter(|v| v.available_bytes.unwrap_or(0) < v.required_additional_bytes_estimate)
-        .map(|v| {
-            format!(
-                "{} 可用 {:.2} GB，预计还需 {:.2} GB。",
-                v.mount_point.as_deref().unwrap_or(&v.directory),
-                v.available_bytes.unwrap_or(0) as f64 / GB as f64,
-                v.required_additional_bytes_estimate as f64 / GB as f64
-            )
+        .filter(|v| {
+            v.available_bytes
+                .is_some_and(|avail| avail < v.required_additional_bytes_estimate)
+        })
+        .map(|v| SetupDiskReasonDetail::InsufficientVolume {
+            volume: v.mount_point.clone().unwrap_or_else(|| v.directory.clone()),
+            available_bytes: v.available_bytes.unwrap_or(0),
+            required_bytes: v.required_additional_bytes_estimate,
         })
         .collect();
-    plan.report.status = if low.is_empty() {
-        "ready"
-    } else {
-        "insufficient"
+
+    if !errors.is_empty() {
+        plan.report.status = "unknown".into();
+        plan.report.reason = errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("；");
+        let mut codes = vec![errors[0].reason_code()];
+        let mut details: Vec<SetupDiskReasonDetail> = Vec::new();
+        for error in &errors {
+            let detail = error.reason_detail();
+            let duplicate = details.iter().any(|existing| match (existing, &detail) {
+                (
+                    SetupDiskReasonDetail::UnreadableVolume {
+                        volume: Some(ev),
+                        cause: ec,
+                        errno: ee,
+                        ..
+                    },
+                    SetupDiskReasonDetail::UnreadableVolume {
+                        volume: Some(dv),
+                        cause: dc,
+                        errno: de,
+                        ..
+                    },
+                ) => ev == dv && ec == dc && ee == de,
+                _ => existing == &detail,
+            });
+            if !duplicate {
+                details.push(detail);
+            }
+        }
+        if !low_details.is_empty() {
+            codes.push(SetupDiskReason::Insufficient);
+            details.extend(low_details);
+        }
+        plan.report.reason_codes = codes;
+        plan.report.reason_details = details;
+        return;
     }
-    .into();
-    plan.report.reason = if low.is_empty() {
-        "按现有分片/断点文件扣减后的空间估计通过；GGUF有效性由上游继续核验，依赖下载、模型质量与运行容量另行验证。".into()
+
+    if low_details.is_empty() {
+        plan.report.status = "ready".into();
+        plan.report.reason = "按现有分片/断点文件扣减后的空间估计通过；GGUF有效性由上游继续核验，依赖下载、模型质量与运行容量另行验证。".into();
+        plan.report.reason_codes = vec![];
+        plan.report.reason_details = vec![];
     } else {
-        low.join(" ")
-    };
+        plan.report.status = "insufficient".into();
+        plan.report.reason = low_details
+            .iter()
+            .filter_map(|detail| match detail {
+                SetupDiskReasonDetail::InsufficientVolume {
+                    volume,
+                    available_bytes,
+                    required_bytes,
+                } => Some(format!(
+                    "{} 可用 {:.2} GB，预计还需 {:.2} GB。",
+                    volume,
+                    *available_bytes as f64 / GB as f64,
+                    *required_bytes as f64 / GB as f64
+                )),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
+        plan.report.reason_codes = vec![SetupDiskReason::Insufficient];
+        plan.report.reason_details = low_details;
+    }
 }
 
-/// Setup plan; for 「使用已有模型」 the chosen `--gguf-dir` and the MTP data folder are validated first.
-pub(crate) fn plan_with_local(
+struct PlanError {
+    code: SetupDiskReason,
+    detail: SetupDiskReasonDetail,
+    message: String,
+}
+
+impl PlanError {
+    fn configuration(message: String) -> Self {
+        Self {
+            code: SetupDiskReason::Configuration,
+            detail: SetupDiskReasonDetail::Configuration {
+                message: message.clone(),
+            },
+            message,
+        }
+    }
+
+    fn backends(message: String) -> Self {
+        Self {
+            code: SetupDiskReason::Backends,
+            detail: SetupDiskReasonDetail::Backends {
+                message: message.clone(),
+            },
+            message,
+        }
+    }
+}
+
+fn plan_with_local_detailed(
     profile: &ServiceProfile,
     family: &str,
     quant: &str,
     images: bool,
     local: Option<&crate::local_model::LocalModelRequest>,
-) -> Result<Plan, String> {
-    let root = processes::runtime_dir(profile)?;
+) -> Result<Plan, PlanError> {
+    let root = processes::runtime_dir(profile).map_err(PlanError::configuration)?;
     let mut system = sysinfo::System::new();
     system.refresh_memory();
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     let avx512 = std::is_x86_feature_detected!("avx512f");
     #[cfg(not(any(target_arch = "x86", target_arch = "x86_64")))]
     let avx512 = false;
-    let mut settings = settings()?;
-    let (_, names, _, _) = model_spec(family, quant)?;
-    settings.reusable_directory = configured_model_directory(profile, &names)?;
+    let mut settings = settings().map_err(PlanError::configuration)?;
+    let (_, names, _, _) = model_spec(family, quant).map_err(PlanError::configuration)?;
+    settings.reusable_directory =
+        configured_model_directory(profile, &names).map_err(PlanError::configuration)?;
     if let Some(local) = local {
         if family == dsv41::FAMILY {
             // setup.py takes DeepSeek files already here (four-shard, re-published shard 1, six-shard, Unsloth's UD-IQ1)
@@ -1010,15 +1298,16 @@ pub(crate) fn plan_with_local(
                 crate::discovery::runtime_version(&root, None).as_deref(),
             );
             if !crate::engine_version_at_least(release.as_deref(), &dsv41::LOCAL_RELEASE) {
-                return Err(format!(
+                return Err(PlanError::backends(format!(
                     "DeepSeek-V4.1-Flash 使用已有模型需要 Strata 0.2.9 或更新版本（当前：{0}）；请先更新 Strata / Using DeepSeek-V4.1-Flash files you already have needs Strata 0.2.9 or newer (current: {0}); update Strata first",
                     release.as_deref().unwrap_or("未知 / unknown")
-                ));
+                )));
             }
         }
-        let group = crate::local_model::setup_group(local, family, quant)?;
+        let group =
+            crate::local_model::setup_group(local, family, quant).map_err(PlanError::backends)?;
         let directory = PathBuf::from(local.gguf_directory.trim());
-        let data = crate::local_model::setup_mtp_data(local)?;
+        let data = crate::local_model::setup_mtp_data(local).map_err(PlanError::backends)?;
         let renamed = crate::local_model::renamed_copy(&directory, &group);
         // A renamed copy's --data-dir is a new folder of its own: setup keeps the other data folders where they are.
         // NVFP4 packs are found by --data-dir only (no --gguf-dir to move away): prepare_plan checks the folders.
@@ -1027,7 +1316,7 @@ pub(crate) fn plan_with_local(
             .filter(|_| renamed.is_none() && family != nvfp4::FAMILY)
         {
             if let Some(hazard) = crate::local_model::migration_hazard(&directory, data) {
-                return Err(hazard);
+                return Err(PlanError::backends(hazard));
             }
         }
         settings.local_gguf_directory = Some(directory);
@@ -1042,9 +1331,21 @@ pub(crate) fn plan_with_local(
         &settings,
         system.total_memory() as f64 / (1_u64 << 30) as f64,
         avx512,
-    )?;
+    )
+    .map_err(PlanError::backends)?;
     measure(&mut result, read_space);
     Ok(result)
+}
+
+/// Setup plan; for 「使用已有模型」 the chosen `--gguf-dir` and the MTP data folder are validated first.
+pub(crate) fn plan_with_local(
+    profile: &ServiceProfile,
+    family: &str,
+    quant: &str,
+    images: bool,
+    local: Option<&crate::local_model::LocalModelRequest>,
+) -> Result<Plan, String> {
+    plan_with_local_detailed(profile, family, quant, images, local).map_err(|error| error.message)
 }
 
 pub(crate) fn preflight_with_local(
@@ -1054,9 +1355,9 @@ pub(crate) fn preflight_with_local(
     images: bool,
     local: Option<&crate::local_model::LocalModelRequest>,
 ) -> SetupDiskPreflight {
-    match plan_with_local(profile, family, quant, images, local) {
+    match plan_with_local_detailed(profile, family, quant, images, local) {
         Ok(plan) => plan.report,
-        Err(reason) => SetupDiskPreflight {
+        Err(error) => SetupDiskPreflight {
             status: "unknown".into(),
             data_directory: String::new(),
             model_directory: String::new(),
@@ -1065,7 +1366,9 @@ pub(crate) fn preflight_with_local(
             additional_bytes_estimate: None,
             estimate: true,
             volumes: vec![],
-            reason,
+            reason: error.message,
+            reason_codes: vec![error.code],
+            reason_details: vec![error.detail],
             source: SOURCE.into(),
         },
     }
@@ -1540,14 +1843,70 @@ mod tests {
 
     #[test]
     fn missing_mount_or_permission_failure_is_unknown_and_rejects_preparation() {
-        for message in ["no matching mount", "permission denied"] {
-            let f = fixture();
-            let mut p = make_plan(&f);
-            measure(&mut p, |_| Err(message.into()));
-            assert_eq!(p.report.status, "unknown");
-            assert!(p.report.volumes.iter().all(|v| v.available_bytes.is_none()));
-            assert!(p.require_space().unwrap_err().contains(message));
-        }
+        let f = fixture();
+        let mut no_mount_plan = make_plan(&f);
+        measure(&mut no_mount_plan, |path| {
+            Err(SpaceError::NoMount {
+                directory: path.to_string_lossy().into_owned(),
+            })
+        });
+        assert_eq!(no_mount_plan.report.status, "unknown");
+        assert!(no_mount_plan
+            .report
+            .volumes
+            .iter()
+            .all(|v| v.available_bytes.is_none()));
+        assert_eq!(
+            no_mount_plan.report.reason_codes,
+            vec![SetupDiskReason::NoMount]
+        );
+        assert_eq!(
+            no_mount_plan.report.reason_details[0],
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: no_mount_plan.report.volumes[0].directory.clone(),
+                volume: None,
+                cause: UnreadableVolumeCause::NoMount,
+                errno: None,
+            }
+        );
+        assert!(no_mount_plan
+            .require_space()
+            .unwrap_err()
+            .contains("找不到目标目录对应的磁盘挂载"));
+
+        let mut perm_plan = make_plan(&f);
+        measure(&mut perm_plan, |path| {
+            Err(SpaceError::Unreadable {
+                directory: path.to_string_lossy().into_owned(),
+                volume: None,
+                cause: UnreadableVolumeCause::PermissionDenied,
+                errno: Some(13),
+                message: "permission denied".into(),
+            })
+        });
+        assert_eq!(perm_plan.report.status, "unknown");
+        assert!(perm_plan
+            .report
+            .volumes
+            .iter()
+            .all(|v| v.available_bytes.is_none()));
+        assert_eq!(
+            perm_plan.report.reason_codes,
+            vec![SetupDiskReason::Unreadable]
+        );
+        assert_eq!(
+            perm_plan.report.reason_details[0],
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: perm_plan.report.volumes[0].directory.clone(),
+                volume: None,
+                cause: UnreadableVolumeCause::PermissionDenied,
+                errno: Some(13),
+            }
+        );
+        assert!(perm_plan
+            .require_space()
+            .unwrap_err()
+            .contains("permission denied"));
     }
 
     #[test]
@@ -1588,9 +1947,11 @@ mod tests {
         };
         assert!(space_result(PathBuf::from("/"), sealed)
             .unwrap_err()
+            .to_string()
             .contains("只读"));
         assert!(space_result(PathBuf::from("/"), Space { total: 0, ..data })
             .unwrap_err()
+            .to_string()
             .contains("容量"));
     }
 
@@ -1645,13 +2006,38 @@ mod tests {
                 managed: true,
             };
             let mut p = make_plan(&f);
-            measure(&mut p, |_| {
+            measure(&mut p, |path| {
                 if unknown {
-                    Err("permission denied".into())
+                    Err(SpaceError::Unreadable {
+                        directory: path.to_string_lossy().into_owned(),
+                        volume: None,
+                        cause: UnreadableVolumeCause::PermissionDenied,
+                        errno: Some(13),
+                        message: "permission denied".into(),
+                    })
                 } else {
                     Ok((PathBuf::from("test-volume"), GB))
                 }
             });
+            if unknown {
+                assert_eq!(p.report.reason_codes, vec![SetupDiskReason::Unreadable]);
+                assert_eq!(
+                    p.report.reason_details[0],
+                    SetupDiskReasonDetail::UnreadableVolume {
+                        directory: p.report.volumes[0].directory.clone(),
+                        volume: None,
+                        cause: UnreadableVolumeCause::PermissionDenied,
+                        errno: Some(13),
+                    }
+                );
+            } else {
+                assert_eq!(p.report.reason_codes, vec![SetupDiskReason::Insufficient]);
+                assert!(matches!(
+                    &p.report.reason_details[0],
+                    SetupDiskReasonDetail::InsufficientVolume { volume, available_bytes, .. }
+                        if volume == "test-volume" && *available_bytes == GB
+                ));
+            }
             let error = crate::run_setup_with_preflight(
                 state.clone(),
                 profile,
@@ -1744,5 +2130,300 @@ mod tests {
         assert!(error.contains("最多读取 262144"), "{error}");
         assert!(state.tasks.lock().unwrap().is_empty());
         assert!(state.processes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn structured_reasons_for_insufficient_volumes_preserve_order_and_camel_case_json() {
+        let f = fixture();
+        let mut p = make_plan(&f);
+        measure(&mut p, |path| {
+            if path.starts_with(&f.root) {
+                Ok((PathBuf::from("C:\\"), GB))
+            } else {
+                Ok((PathBuf::from("D:\\"), 18_200_000_000))
+            }
+        });
+        assert_eq!(p.report.status, "insufficient");
+        assert_eq!(p.report.reason_codes, vec![SetupDiskReason::Insufficient]);
+        assert_eq!(
+            p.report.reason_details,
+            vec![
+                SetupDiskReasonDetail::InsufficientVolume {
+                    volume: "D:\\".into(),
+                    available_bytes: 18_200_000_000,
+                    required_bytes: 91_600_000_000,
+                },
+                SetupDiskReasonDetail::InsufficientVolume {
+                    volume: "C:\\".into(),
+                    available_bytes: GB,
+                    required_bytes: 2 * GB,
+                },
+            ]
+        );
+        assert_eq!(
+            p.report.reason,
+            "D:\\ 可用 18.20 GB，预计还需 91.60 GB。 C:\\ 可用 1.00 GB，预计还需 2.00 GB。"
+        );
+
+        let json = serde_json::to_value(&p.report).unwrap();
+        assert_eq!(json["reasonCodes"], serde_json::json!(["insufficient"]));
+        assert_eq!(
+            json["reasonDetails"],
+            serde_json::json!([
+                {
+                    "kind": "insufficientVolume",
+                    "volume": "D:\\",
+                    "availableBytes": 18_200_000_000_u64,
+                    "requiredBytes": 91_600_000_000_u64
+                },
+                {
+                    "kind": "insufficientVolume",
+                    "volume": "C:\\",
+                    "availableBytes": GB,
+                    "requiredBytes": 2 * GB
+                }
+            ])
+        );
+    }
+
+    #[test]
+    fn structured_reasons_for_unreadable_volume_capture_cause_errno_and_camel_case_json() {
+        let f = fixture();
+        let mut p = make_plan(&f);
+        measure(&mut p, |path| {
+            Err(SpaceError::Unreadable {
+                directory: path.to_string_lossy().into_owned(),
+                volume: Some("/mnt/models".into()),
+                cause: UnreadableVolumeCause::PermissionDenied,
+                errno: Some(13),
+                message: "无法读取目标磁盘容量：Permission denied / Cannot read free space".into(),
+            })
+        });
+        assert_eq!(p.report.status, "unknown");
+        assert_eq!(p.report.reason_codes, vec![SetupDiskReason::Unreadable]);
+        assert_eq!(p.report.reason_details.len(), 1);
+        assert_eq!(
+            p.report.reason_details[0],
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: p.report.volumes[0].directory.clone(),
+                volume: Some("/mnt/models".into()),
+                cause: UnreadableVolumeCause::PermissionDenied,
+                errno: Some(13),
+            }
+        );
+
+        let json = serde_json::to_value(&p.report).unwrap();
+        assert_eq!(json["reasonCodes"], serde_json::json!(["unreadable"]));
+        assert_eq!(json["reasonDetails"][0]["kind"], "unreadableVolume");
+        assert_eq!(json["reasonDetails"][0]["cause"], "permissionDenied");
+        assert_eq!(json["reasonDetails"][0]["volume"], "/mnt/models");
+        assert_eq!(json["reasonDetails"][0]["errno"], 13);
+    }
+
+    #[test]
+    fn space_result_and_read_space_map_read_only_zero_capacity_and_no_mount() {
+        let base = Space {
+            total: 500 * GB,
+            available: 100 * GB,
+            read_only: false,
+            mount: Some(PathBuf::from("/mnt/data")),
+        };
+
+        let read_only = space_result(
+            PathBuf::from("/mnt/ro"),
+            Space {
+                read_only: true,
+                ..base.clone()
+            },
+        )
+        .unwrap_err();
+        assert_eq!(read_only.reason_code(), SetupDiskReason::ReadOnly);
+        assert_eq!(
+            read_only.reason_detail(),
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: "/mnt/ro".into(),
+                volume: Some("/mnt/ro".into()),
+                cause: UnreadableVolumeCause::ReadOnly,
+                errno: None,
+            }
+        );
+        assert_eq!(read_only.to_string(), "目标磁盘为只读；无法写入准备文件");
+
+        let zero =
+            space_result(PathBuf::from("/mnt/zero"), Space { total: 0, ..base }).unwrap_err();
+        assert_eq!(zero.reason_code(), SetupDiskReason::ZeroCapacity);
+        assert_eq!(
+            zero.reason_detail(),
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: "/mnt/zero".into(),
+                volume: Some("/mnt/zero".into()),
+                cause: UnreadableVolumeCause::ZeroCapacity,
+                errno: None,
+            }
+        );
+        assert_eq!(
+            zero.to_string(),
+            "无法读取目标磁盘容量；可能未挂载或当前用户无权限"
+        );
+
+        let no_mount = mount_space_result(Path::new("/mnt/missing/data"), None).unwrap_err();
+        assert_eq!(no_mount.reason_code(), SetupDiskReason::NoMount);
+        assert_eq!(
+            no_mount.reason_detail(),
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: "/mnt/missing/data".into(),
+                volume: None,
+                cause: UnreadableVolumeCause::NoMount,
+                errno: None,
+            }
+        );
+        assert_eq!(no_mount.to_string(), "找不到目标目录对应的磁盘挂载");
+
+        // Verify mount_space_result keeps the user directory in `directory` and the mount point in `volume`.
+        let mount_ro = mount_space_result(
+            Path::new("D:\\Strata\\models"),
+            Some((
+                PathBuf::from("D:\\"),
+                Space {
+                    total: 500 * GB,
+                    available: 100 * GB,
+                    read_only: true,
+                    mount: None,
+                },
+            )),
+        )
+        .unwrap_err();
+        assert_eq!(mount_ro.reason_code(), SetupDiskReason::ReadOnly);
+        assert_eq!(
+            mount_ro.reason_detail(),
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: "D:\\Strata\\models".into(),
+                volume: Some("D:\\".into()),
+                cause: UnreadableVolumeCause::ReadOnly,
+                errno: None,
+            }
+        );
+
+        let mount_zero = mount_space_result(
+            Path::new("D:\\Strata\\models"),
+            Some((
+                PathBuf::from("D:\\"),
+                Space {
+                    total: 0,
+                    available: 0,
+                    read_only: false,
+                    mount: None,
+                },
+            )),
+        )
+        .unwrap_err();
+        assert_eq!(mount_zero.reason_code(), SetupDiskReason::ZeroCapacity);
+        assert_eq!(
+            mount_zero.reason_detail(),
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: "D:\\Strata\\models".into(),
+                volume: Some("D:\\".into()),
+                cause: UnreadableVolumeCause::ZeroCapacity,
+                errno: None,
+            }
+        );
+
+        // Verify read_space directory validation branches too.
+        let not_abs = read_space(Path::new("relative/models")).unwrap_err();
+        assert_eq!(not_abs.reason_code(), SetupDiskReason::NotAbsolute);
+        assert_eq!(
+            not_abs.reason_detail(),
+            SetupDiskReasonDetail::DirectoryUnreadable {
+                directory: "relative/models".into(),
+                cause: DirectoryUnreadableCause::NotAbsolute,
+                errno: None,
+            }
+        );
+
+        let f = fixture();
+        let file_path = f._temp.path().join("not-a-dir");
+        fs::write(&file_path, b"x").unwrap();
+        let not_dir = read_space(&file_path).unwrap_err();
+        assert_eq!(not_dir.reason_code(), SetupDiskReason::NotDirectory);
+        assert_eq!(
+            not_dir.reason_detail(),
+            SetupDiskReasonDetail::DirectoryUnreadable {
+                directory: file_path.to_string_lossy().into_owned(),
+                cause: DirectoryUnreadableCause::NotDirectory,
+                errno: None,
+            }
+        );
+
+        #[cfg(unix)]
+        {
+            let dir_io = read_space(&file_path.join("child")).unwrap_err();
+            assert_eq!(dir_io.reason_code(), SetupDiskReason::DirectoryUnreadable);
+            match dir_io.reason_detail() {
+                SetupDiskReasonDetail::DirectoryUnreadable { cause, errno, .. } => {
+                    assert_eq!(cause, DirectoryUnreadableCause::Io);
+                    assert!(errno.is_some());
+                }
+                other => panic!("unexpected detail: {other:?}"),
+            }
+        }
+
+        // Verify all three volume branches through measure + camelCase JSON.
+        for (err, expected_code, expected_cause) in [
+            (read_only, "readOnly", "readOnly"),
+            (zero, "zeroCapacity", "zeroCapacity"),
+            (no_mount, "noMount", "noMount"),
+        ] {
+            let mut p = make_plan(&f);
+            measure(&mut p, |_| Err(err.clone()));
+            let json = serde_json::to_value(&p.report).unwrap();
+            assert_eq!(json["status"], "unknown");
+            assert_eq!(json["reasonCodes"], serde_json::json!([expected_code]));
+            assert_eq!(json["reasonDetails"][0]["kind"], "unreadableVolume");
+            assert_eq!(json["reasonDetails"][0]["cause"], expected_cause);
+        }
+    }
+
+    #[test]
+    fn ready_report_has_empty_structured_reasons_and_preserves_legacy_reason() {
+        let f = fixture();
+        let mut p = make_plan(&f);
+        measure(&mut p, |_| Ok((PathBuf::from("/"), 500 * GB)));
+        assert_eq!(p.report.status, "ready");
+        assert!(p.report.reason_codes.is_empty());
+        assert!(p.report.reason_details.is_empty());
+        assert_eq!(
+            p.report.reason,
+            "按现有分片/断点文件扣减后的空间估计通过；GGUF有效性由上游继续核验，依赖下载、模型质量与运行容量另行验证。"
+        );
+
+        let json = serde_json::to_value(&p.report).unwrap();
+        assert_eq!(json["reasonCodes"], serde_json::json!([]));
+        assert_eq!(json["reasonDetails"], serde_json::json!([]));
+    }
+
+    #[test]
+    fn preflight_with_local_classifies_configuration_errors() {
+        let profile = ServiceProfile {
+            id: "bad".into(),
+            name: "bad".into(),
+            base_url: "http://127.0.0.1:19975".into(),
+            install_dir: String::new(),
+            config_path: String::new(),
+            python_path: String::new(),
+            managed: true,
+        };
+        let report = preflight_with_local(&profile, "qwen", "IQ3_S", false, None);
+        assert_eq!(report.status, "unknown");
+        assert_eq!(report.reason_codes, vec![SetupDiskReason::Configuration]);
+        assert_eq!(
+            report.reason_details,
+            vec![SetupDiskReasonDetail::Configuration {
+                message: report.reason.clone(),
+            }]
+        );
+        let json = serde_json::to_value(&report).unwrap();
+        assert_eq!(json["reasonCodes"], serde_json::json!(["configuration"]));
+        assert_eq!(json["reasonDetails"][0]["kind"], "configuration");
+        assert_eq!(json["reasonDetails"][0]["message"], report.reason);
     }
 }

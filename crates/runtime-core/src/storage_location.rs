@@ -77,7 +77,7 @@ fn measure(path: &Path, source: &str, used: bool) -> Location {
             location.available_bytes = Some(available);
             location.mount_point = Some(mount.to_string_lossy().into_owned());
         }
-        Err(error) => location.error = Some(error),
+        Err(error) => location.error = Some(error.to_string()),
     }
     if used {
         location.used_bytes = Some(

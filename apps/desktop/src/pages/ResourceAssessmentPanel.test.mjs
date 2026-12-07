@@ -9,6 +9,12 @@ const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...[tree.p
 const textOf = tree => tree == null ? '' : typeof tree !== 'object' ? String(tree) : [tree.props?.children].flat(Infinity).map(textOf).join(' ');
 const visibleText = tree => tree == null ? '' : typeof tree !== 'object' ? String(tree) : tree.type === 'details' && !tree.props.open ? textOf(nodes(tree).find(node => node.type === 'summary')) : [tree.props?.children].flat(Infinity).map(visibleText).join(' ');
 const source = ts.transpileModule(readFileSync(new URL('./ResourceAssessmentPanel.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
+const setupDisk = (() => {
+  const code = ts.transpileModule(readFileSync(new URL('../../../../packages/core/src/setup-disk.ts', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText;
+  const mod = { exports: {} };
+  vm.runInNewContext(code, { module: mod, exports: mod.exports, require: () => ({}) });
+  return mod.exports;
+})();
 const request = { installationId:'fixture',family:'qwen',quant:'Q2_0',context:32768,images:false,kv:'int8',gpuIds:[0],parallel:1 };
 const assessment = {
   status:'suggested',sampledAt:1000,estimate:true,sourceRevision:'revision',
@@ -26,7 +32,7 @@ function fixture(query = {}, historyRows = []) {
       'react/jsx-runtime':{jsx,jsxs:jsx}, 'lucide-react':{RefreshCw:'RefreshCw',CircleHelp:'CircleHelp'},
       './SetupDiskStatus':{SetupDiskStatus:'SetupDiskStatus'},
       '@tanstack/react-query':{useQuery:options=>{queries.push(options);return {data:assessment,isFetching:false,isPending:false,refetch:()=>{},...query};}},
-      '@strata-manager/core':{isDesktop:()=>true,loadStore:key=>{storeKeys.push(key);return Promise.resolve([]);},matchingResourceMeasurements:()=>historyRows,assessSetupResources:()=>{throw Error('No real backend');},normalizeError:error=>({message:String(error)}),resourceAssessmentMessage:(code,zh)=>`${zh?'说明':'Note'} ${code}`},
+      '@strata-manager/core':{isDesktop:()=>true,loadStore:key=>{storeKeys.push(key);return Promise.resolve([]);},matchingResourceMeasurements:()=>historyRows,assessSetupResources:()=>{throw Error('No real backend');},normalizeError:error=>({message:String(error)}),resourceAssessmentMessage:(code,zh)=>`${zh?'说明':'Note'} ${code}`,setupDiskReasonText:setupDisk.setupDiskReasonText},
     }[name] ?? {};
   }});
   return {render:props=>{cursor=0;return module.exports.ResourceAssessmentPanel({request,language:'zh-CN',...props});},queries,storeKeys};
@@ -124,4 +130,28 @@ test('disk refreshes preserve the same resource sample and resource query identi
 test('extended contexts show the yarn factor with KV and RoPE table components',()=>{
   const tree=fixture({data:{...assessment,contextExtension:{trainedContext:262144,scaling:'yarn',scale:4,kvBytes:1048576*13*1056,ropeBytes:1048576*266}}}).render({compact:true});
   assert.match(textOf(tree),/上下文扩展 YaRN ×4/);assert.match(textOf(tree),/13\.41 GiB/);assert.match(textOf(tree),/0\.26 GiB/);
+});
+
+test('compact summary exposes disk unknown, insufficient, error and unchecked reasons before expanding disclosure',()=>{
+  for(const [language,cases] of [
+    ['zh-CN',[
+      [{disk:{...disk,status:'insufficient',reason:'D:\\ 可用 10 GB，预计还需 40 GB。'}},/磁盘空间不足：D:\\ 可用 10 GB，预计还需 40 GB。/],
+      [{disk:{...disk,status:'unknown',reason:'无法读取磁盘空间（权限不足）'}},/无法核验磁盘空间：无法读取磁盘空间（权限不足）/],
+      [{diskError:new Error('statvfs failed')},/磁盘空间检查失败：.*statvfs failed/],
+      [{diskUncheckedReason:'公共配置读取失败，请打开「模型下载配置」检查后保存。'},/公共配置读取失败/],
+    ]],
+    ['en',[
+      [{disk:{...disk,status:'insufficient',reason:'D:\\ 可用 18.20 GB，预计还需 40.50 GB。',reasonCodes:['insufficient'],reasonDetails:[{kind:'insufficientVolume',volume:'D:\\',availableBytes:18.2e9,requiredBytes:40.5e9}]}},/Insufficient disk space: D:\\ has 18\.20 GB free, 40\.50 GB more needed\./],
+      [{disk:{...disk,status:'unknown',reason:'目标磁盘为只读；无法写入准备文件',reasonCodes:['readOnly'],reasonDetails:[{kind:'unreadableVolume',directory:'/mnt/ro/data',volume:'/mnt/ro',cause:'readOnly'}]}},/Unable to verify disk space: Target volume \/mnt\/ro is read-only; cannot write preparation files\./],
+      [{disk:{...disk,status:'insufficient',reason:'10 GB free, 40 GB needed'}},/Insufficient disk space: 10 GB free, 40 GB needed/],
+      [{disk:{...disk,status:'unknown',reason:'mount permission denied'}},/Unable to verify disk space: mount permission denied/],
+      [{diskError:new Error('statvfs failed')},/Disk space check failed: .*statvfs failed/],
+      [{diskUncheckedReason:'No runtime selected yet.'},/No runtime selected yet\./],
+    ]],
+  ]){
+    for(const [props,expected] of cases){
+      const tree=fixture().render({compact:true,language,...props});
+      assert.match(visibleText(tree),expected);
+    }
+  }
 });

@@ -300,6 +300,8 @@ pub(crate) fn prepare(
                 })
                 .collect(),
             reason: String::new(),
+            reason_codes: vec![],
+            reason_details: vec![],
             source: format!("Hugging Face {}@{}", request.repo, &request.revision[..7]),
         },
         data_directory: community.clone(),

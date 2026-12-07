@@ -39,6 +39,7 @@ const separatorOf = (path: string) => path.includes('\\') ? '\\' : '/';
 
 /** 「使用已有模型」 (#75): one flow for the wizard's model step and the Models page. */
 export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion, hasVisionReader, busy, options, windows, compact, initialPath, initialGroupId, onChooseDirectory, onChooseFile, onSetup, onOrcaImport, onStarted }: ExistingModelPanelProps) {
+  const zh = language === 'zh-CN';
   const t = existingModelCopy(language);
   const [path, setPath] = useState(initialPath ?? '');
   const [selectedId, setSelectedId] = useState(initialGroupId ?? '');
@@ -94,7 +95,8 @@ export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion,
   const diskReport = orca ? orcaPlan.data?.disk : disk.data;
   const checkPending = orca ? orcaPlan.isFetching : disk.isFetching;
   const checkError = orca ? orcaPlan.error : disk.error;
-  const checkProblems = orca ? orcaPlan.data?.problems ?? [] : disk.data && disk.data.status !== 'ready' && disk.data.reason ? [disk.data.reason] : [];
+  const diskReason = core.setupDiskReasonText(disk.data, zh);
+  const checkProblems = orca ? orcaPlan.data?.problems ?? [] : disk.data && disk.data.status !== 'ready' && diskReason ? [diskReason] : [];
   const ready = !!group && action !== 'blocked' && !engineBlocked && mtpReady && !previousPending && !checkPending && !checkError && (orca ? orcaPlan.data?.status === 'ready' : disk.data?.status === 'ready');
   // A renamed copy's own folder, or the data folder an NVFP4 pack sits in: the command shows that --data-dir.
   const apart = core.localModelInstalledApart(group) || group?.family === 'nvfp4';
@@ -121,7 +123,7 @@ export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion,
         const setup = core.localSetupRequest(base, group, request);
         // Revalidate the captured files right before submitting (they may have moved since the scan).
         const checked = await core.setupDiskPreflight(setup.profile, setup.model, setup.quant, setup.images, setup.localModel);
-        if (checked.status !== 'ready') throw new Error(checked.reason || (checked.status === 'insufficient' ? t.diskLow : t.diskUnknown));
+        if (checked.status !== 'ready') throw new Error(core.setupDiskReasonText(checked, zh) || (checked.status === 'insufficient' ? t.diskLow : t.diskUnknown));
         task = await onSetup(setup);
       }
       if (!task) return; // The app reports a failed submission itself.

@@ -464,6 +464,8 @@ fn report(
                 })
                 .collect(),
             reason: String::new(),
+            reason_codes: vec![],
+            reason_details: vec![],
             source: SOURCE.into(),
         },
         data_directory: data,
