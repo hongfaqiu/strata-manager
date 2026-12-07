@@ -1,10 +1,9 @@
 import { Deepseek41ContextPreset } from './Deepseek41ContextPreset';
-import type { AppLanguage } from "@strata-manager/core";
 import { useEffect, useRef, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ArrowLeft, ArrowUpRight, ChevronRight, Download, FileInput, FolderOpen, HardDrive, RefreshCw, Search, Settings2, X } from 'lucide-react';
 import * as core from '@strata-manager/core';
-import type { ServiceProfile, TaskStatus } from '@strata-manager/core';
+import type { AppLanguage, ServiceProfile, TaskStatus } from '@strata-manager/core';
 import { NumberField, Radio, Toggle } from '../OfficialControls';
 import type { SaveDraft } from '../useDraftGuard';
 import { ModelInspectPanel } from './ModelInspectPanel';

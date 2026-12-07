@@ -940,29 +940,6 @@ impl From<SpaceError> for String {
     }
 }
 
-#[cfg(test)]
-impl From<&str> for SpaceError {
-    fn from(message: &str) -> Self {
-        let lower = message.to_ascii_lowercase();
-        let cause = if lower.contains("permission") {
-            UnreadableVolumeCause::PermissionDenied
-        } else if lower.contains("mount") {
-            UnreadableVolumeCause::NoMount
-        } else if lower.contains("read-only") || lower.contains("read only") {
-            UnreadableVolumeCause::ReadOnly
-        } else {
-            UnreadableVolumeCause::Io
-        };
-        Self::Unreadable {
-            directory: String::new(),
-            volume: None,
-            cause,
-            errno: None,
-            message: message.to_owned(),
-        }
-    }
-}
-
 fn existing_ancestor(path: &Path) -> Result<PathBuf, SpaceError> {
     if !path.is_absolute() {
         return Err(SpaceError::NotAbsolute {
@@ -1865,14 +1842,70 @@ mod tests {
 
     #[test]
     fn missing_mount_or_permission_failure_is_unknown_and_rejects_preparation() {
-        for message in ["no matching mount", "permission denied"] {
-            let f = fixture();
-            let mut p = make_plan(&f);
-            measure(&mut p, |_| Err(message.into()));
-            assert_eq!(p.report.status, "unknown");
-            assert!(p.report.volumes.iter().all(|v| v.available_bytes.is_none()));
-            assert!(p.require_space().unwrap_err().contains(message));
-        }
+        let f = fixture();
+        let mut no_mount_plan = make_plan(&f);
+        measure(&mut no_mount_plan, |path| {
+            Err(SpaceError::NoMount {
+                directory: path.to_string_lossy().into_owned(),
+            })
+        });
+        assert_eq!(no_mount_plan.report.status, "unknown");
+        assert!(no_mount_plan
+            .report
+            .volumes
+            .iter()
+            .all(|v| v.available_bytes.is_none()));
+        assert_eq!(
+            no_mount_plan.report.reason_codes,
+            vec![SetupDiskReason::NoMount]
+        );
+        assert_eq!(
+            no_mount_plan.report.reason_details[0],
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: no_mount_plan.report.volumes[0].directory.clone(),
+                volume: None,
+                cause: UnreadableVolumeCause::NoMount,
+                errno: None,
+            }
+        );
+        assert!(no_mount_plan
+            .require_space()
+            .unwrap_err()
+            .contains("找不到目标目录对应的磁盘挂载"));
+
+        let mut perm_plan = make_plan(&f);
+        measure(&mut perm_plan, |path| {
+            Err(SpaceError::Unreadable {
+                directory: path.to_string_lossy().into_owned(),
+                volume: None,
+                cause: UnreadableVolumeCause::PermissionDenied,
+                errno: Some(13),
+                message: "permission denied".into(),
+            })
+        });
+        assert_eq!(perm_plan.report.status, "unknown");
+        assert!(perm_plan
+            .report
+            .volumes
+            .iter()
+            .all(|v| v.available_bytes.is_none()));
+        assert_eq!(
+            perm_plan.report.reason_codes,
+            vec![SetupDiskReason::Unreadable]
+        );
+        assert_eq!(
+            perm_plan.report.reason_details[0],
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: perm_plan.report.volumes[0].directory.clone(),
+                volume: None,
+                cause: UnreadableVolumeCause::PermissionDenied,
+                errno: Some(13),
+            }
+        );
+        assert!(perm_plan
+            .require_space()
+            .unwrap_err()
+            .contains("permission denied"));
     }
 
     #[test]
@@ -1972,13 +2005,38 @@ mod tests {
                 managed: true,
             };
             let mut p = make_plan(&f);
-            measure(&mut p, |_| {
+            measure(&mut p, |path| {
                 if unknown {
-                    Err("permission denied".into())
+                    Err(SpaceError::Unreadable {
+                        directory: path.to_string_lossy().into_owned(),
+                        volume: None,
+                        cause: UnreadableVolumeCause::PermissionDenied,
+                        errno: Some(13),
+                        message: "permission denied".into(),
+                    })
                 } else {
                     Ok((PathBuf::from("test-volume"), GB))
                 }
             });
+            if unknown {
+                assert_eq!(p.report.reason_codes, vec![SetupDiskReason::Unreadable]);
+                assert_eq!(
+                    p.report.reason_details[0],
+                    SetupDiskReasonDetail::UnreadableVolume {
+                        directory: p.report.volumes[0].directory.clone(),
+                        volume: None,
+                        cause: UnreadableVolumeCause::PermissionDenied,
+                        errno: Some(13),
+                    }
+                );
+            } else {
+                assert_eq!(p.report.reason_codes, vec![SetupDiskReason::Insufficient]);
+                assert!(matches!(
+                    &p.report.reason_details[0],
+                    SetupDiskReasonDetail::InsufficientVolume { volume, available_bytes, .. }
+                        if volume == "test-volume" && *available_bytes == GB
+                ));
+            }
             let error = crate::run_setup_with_preflight(
                 state.clone(),
                 profile,
@@ -2219,6 +2277,55 @@ mod tests {
             }
         );
         assert_eq!(no_mount.to_string(), "找不到目标目录对应的磁盘挂载");
+
+        // Verify mount_space_result keeps the user directory in `directory` and the mount point in `volume`.
+        let mount_ro = mount_space_result(
+            Path::new("D:\\Strata\\models"),
+            Some((
+                PathBuf::from("D:\\"),
+                Space {
+                    total: 500 * GB,
+                    available: 100 * GB,
+                    read_only: true,
+                    mount: None,
+                },
+            )),
+        )
+        .unwrap_err();
+        assert_eq!(mount_ro.reason_code(), SetupDiskReason::ReadOnly);
+        assert_eq!(
+            mount_ro.reason_detail(),
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: "D:\\Strata\\models".into(),
+                volume: Some("D:\\".into()),
+                cause: UnreadableVolumeCause::ReadOnly,
+                errno: None,
+            }
+        );
+
+        let mount_zero = mount_space_result(
+            Path::new("D:\\Strata\\models"),
+            Some((
+                PathBuf::from("D:\\"),
+                Space {
+                    total: 0,
+                    available: 0,
+                    read_only: false,
+                    mount: None,
+                },
+            )),
+        )
+        .unwrap_err();
+        assert_eq!(mount_zero.reason_code(), SetupDiskReason::ZeroCapacity);
+        assert_eq!(
+            mount_zero.reason_detail(),
+            SetupDiskReasonDetail::UnreadableVolume {
+                directory: "D:\\Strata\\models".into(),
+                volume: Some("D:\\".into()),
+                cause: UnreadableVolumeCause::ZeroCapacity,
+                errno: None,
+            }
+        );
 
         // Verify read_space directory validation branches too.
         let not_abs = read_space(Path::new("relative/models")).unwrap_err();
