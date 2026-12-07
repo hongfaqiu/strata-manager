@@ -2137,7 +2137,7 @@ mod tests {
         let mut p = make_plan(&f);
         measure(&mut p, |path| {
             if path.starts_with(&f.root) {
-                Ok((PathBuf::from("C:\\"), 1 * GB))
+                Ok((PathBuf::from("C:\\"), GB))
             } else {
                 Ok((PathBuf::from("D:\\"), 18_200_000_000))
             }
@@ -2154,7 +2154,7 @@ mod tests {
                 },
                 SetupDiskReasonDetail::InsufficientVolume {
                     volume: "C:\\".into(),
-                    available_bytes: 1 * GB,
+                    available_bytes: GB,
                     required_bytes: 2 * GB,
                 },
             ]
@@ -2178,7 +2178,7 @@ mod tests {
                 {
                     "kind": "insufficientVolume",
                     "volume": "C:\\",
-                    "availableBytes": 1 * GB,
+                    "availableBytes": GB,
                     "requiredBytes": 2 * GB
                 }
             ])
