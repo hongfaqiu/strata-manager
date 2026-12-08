@@ -5,6 +5,7 @@ import { useQuery } from '@tanstack/react-query';
 import { ChevronRight, FileSearch, FolderOpen, RefreshCw, TriangleAlert, X } from 'lucide-react';
 import { Dropdown, Radio, Toggle } from '../OfficialControls';
 import { existingModelCopy } from './existingModelCopy';
+import { MODEL_CATALOG, catalogEngineGate, catalogQuantEngineGate, catalogShapeEngineGate } from '@strata-manager/core';
 import './existing-model.css';
 
 export type LocalSetupRequest = ModelDownloadRequest & { localModel: LocalModelRequest };
@@ -40,6 +41,21 @@ const gb = (bytes: number, language: string) => (bytes / 1e9).toLocaleString(lan
 const separatorOf = (path: string) => path.includes('\\') ? '\\' : '/';
 
 /** 「使用已有模型」 (#75): one flow for the wizard's model step and the Models page. */
+/**
+ * Shape-engine families (Qwen4 -> `strata-q4-lite`) are gated on the installed shape engine, not
+ * the main engine; every other family keeps the main-engine gate (#273).
+ */
+export function existingModelEngineGates(family: string | null | undefined, quant: string | null | undefined, action: string, runtimeVersion: string | undefined, shapeEngineVersions: Record<string, string> | undefined) {
+  const entry = family ? MODEL_CATALOG.find(item => item.family === family) : undefined;
+  const gated = !!family && !!quant && action === 'setup';
+  if (entry?.shapeEngine) {
+    const shapeEngineGate = gated ? catalogShapeEngineGate(family!, quant!, shapeEngineVersions?.[entry.shapeEngine.shape]) : null;
+    return { entry, shapeEngineGate, shapeEngineBlocked: !!shapeEngineGate && !shapeEngineGate.ok, engineGate: null, engineBlocked: false };
+  }
+  const engineGate = gated ? (catalogQuantEngineGate(family!, quant!, runtimeVersion) ?? catalogEngineGate(family!, runtimeVersion)) : null;
+  return { entry, shapeEngineGate: null, shapeEngineBlocked: false, engineGate, engineBlocked: !!engineGate && !engineGate.ok };
+}
+
 export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion, shapeEngineVersions, hasVisionReader, busy, options, windows, compact, initialPath, initialGroupId, onChooseDirectory, onChooseFile, onSetup, onOrcaImport, onStarted }: ExistingModelPanelProps) {
   const zh = language === 'zh-CN';
   const t = existingModelCopy(language);
@@ -81,12 +97,7 @@ export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion,
   const request: LocalModelRequest = { ggufDirectory: directory, ...(mtpPath && !noMtp ? { mtpPath } : {}) };
   const mtpProblem = mtpPath && !noMtp ? (mtp.isError ? core.normalizeError(mtp.error).message : mtp.data?.problems[0]) : undefined;
   const mtpReady = noMtp || !mtpPath || (!!mtp.data && !mtp.data.problems.length);
-  const catalogEntry = group?.family ? core.MODEL_CATALOG.find(entry => entry.family === group.family) : undefined;
-  const shapeEngineVersion = catalogEntry?.shapeEngine ? shapeEngineVersions?.[catalogEntry.shapeEngine.shape] : undefined;
-  const shapeEngineGate = catalogEntry?.shapeEngine && group?.family && group.quant && action === 'setup' ? core.catalogShapeEngineGate(group.family, group.quant, shapeEngineVersion) : null;
-  const shapeEngineBlocked = !!shapeEngineGate && !shapeEngineGate.ok;
-  const engineGate = !catalogEntry?.shapeEngine && group?.family && group.quant && action === 'setup' ? (core.catalogQuantEngineGate(group.family, group.quant, runtimeVersion) ?? core.catalogEngineGate(group.family, runtimeVersion)) : null;
-  const engineBlocked = !!engineGate && !engineGate.ok;
+  const { entry: catalogEntry, shapeEngineGate, shapeEngineBlocked, engineGate, engineBlocked } = existingModelEngineGates(group?.family, group?.quant, action, runtimeVersion, shapeEngineVersions);
   const anyEngineBlocked = shapeEngineBlocked || engineBlocked;
   const checkEnabled = desktop && !!runtime?.installDir && !!group && action !== 'blocked' && mtpReady && !mtp.isFetching;
   const disk = useQuery({

@@ -639,3 +639,44 @@ test('existingModelCopy provides bilingual shape engine messages without claimin
   assert.match(zh.engine('0.1.45', '0.1.44'), /此模型需要引擎 0\.1\.45 或更新（当前：0\.1\.44）。请先更新 Strata。/);
   assert.match(en.engine('0.1.45', '0.1.44'), /This model needs engine 0\.1\.45 or newer \(current: 0\.1\.44\)\. Update Strata first\./);
 });
+
+test('existingModelEngineGates: shape families gate on the shape engine, other families keep the main engine gate (#273)', () => {
+  const catalog = loadTs('../../../../packages/core/src/catalog.ts');
+  const languages = loadTs('../../../../packages/core/src/languages.ts');
+  const source = ts.transpileModule(
+    readFileSync(new URL('./ExistingModelPanel.tsx', import.meta.url), 'utf8'),
+    { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022, jsx: ts.JsxEmit.ReactJSX } },
+  ).outputText;
+  const loaded = { exports: {} };
+  vm.runInNewContext(source, { module: loaded, exports: loaded.exports, require: name => ({ '@strata-manager/core': { ...catalog, ...languages }, '@tanstack/react-query': { useQuery: () => ({}) }, react: { useEffect: () => {}, useMemo: value => value(), useRef: value => ({ current: value }), useState: value => [typeof value === 'function' ? value() : value, () => {}] }, '../OfficialControls': {}, './existing-model.css': {} })[name] ?? {} });
+  const { existingModelEngineGates } = loaded.exports;
+  // Qwen4: missing shape engine never reports "main engine too old" (the #273 deadlock).
+  const missing = existingModelEngineGates('qwen4', 'Compact', 'setup', '0.1.73', {});
+  assert.equal(missing.engineBlocked, false);
+  assert.equal(missing.engineGate, null);
+  assert.equal(missing.shapeEngineBlocked, true);
+  assert.equal(missing.shapeEngineGate.reason, 'missing');
+
+  // Qwen4: installed 0.1.75.1 with main engine still 0.1.73 is allowed.
+  const ok = existingModelEngineGates('qwen4', 'Compact', 'setup', '0.1.73', { q4_lite: '0.1.75.1' });
+  assert.equal(ok.shapeEngineBlocked, false);
+  assert.equal(ok.engineBlocked, false);
+
+  // Qwen4: installed shape engine too old is blocked as such.
+  const low = existingModelEngineGates('qwen4', 'Compact', 'setup', '0.1.73', { q4_lite: '0.1.73' });
+  assert.equal(low.shapeEngineBlocked, true);
+  assert.equal(low.shapeEngineGate.reason, 'too-old');
+
+  // Non-shape families keep the main engine gate unchanged.
+  const qwen = existingModelEngineGates('qwen', 'Q4_K_XL', 'setup', '0.1.73', { q4_lite: '0.1.75.1' });
+  assert.equal(qwen.shapeEngineGate, null);
+  assert.equal(qwen.engineBlocked, false);
+  const unslothOld = existingModelEngineGates('unsloth', 'UD-IQ1_M', 'setup', '0.1.56', {});
+  assert.equal(unslothOld.engineBlocked, true);
+  assert.equal(unslothOld.engineGate.minEngine, '0.1.57');
+
+  // Nothing is gated until a local setup action runs.
+  const idle = existingModelEngineGates('qwen4', 'Compact', 'blocked', '0.1.73', {});
+  assert.equal(idle.shapeEngineGate, null);
+  assert.equal(idle.engineGate, null);
+});
