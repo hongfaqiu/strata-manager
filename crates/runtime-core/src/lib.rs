@@ -9,6 +9,7 @@ pub mod community_model;
 pub mod component_engine;
 pub mod configuration_copy;
 pub mod control_vector;
+pub mod cpu_power;
 pub mod dflash2;
 pub mod diagnostics;
 pub mod discovery;
