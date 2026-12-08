@@ -98,7 +98,7 @@ export interface SetupHandoffDifference {
 }
 
 export type FloatingMonitorAction = 'main' | 'chat' | 'monitoring' | 'usage' | 'tasks' | 'quickBenchmark' | 'copyApiUrl' | 'refresh' | 'pause' | 'pin';
-export type FloatingMonitorMetric = 'generation' | 'prefill' | 'gpu' | 'vram' | 'cpu' | 'ram' | 'temperature' | 'power' | 'running' | 'queued' | 'cache';
+export type FloatingMonitorMetric = 'generation' | 'prefill' | 'gpu' | 'vram' | 'cpu' | 'ram' | 'temperature' | 'power' | 'totalPower' | 'running' | 'queued' | 'cache';
 /** Layout presets: 条形 (strip) and 详细面板 (panel). The strip's rows are a separate choice. */
 export type FloatingMonitorLayout = 'strip' | 'panel';
 /** Retired presets still found in saved settings; normalize migrates them (see floating-monitor.ts). */
