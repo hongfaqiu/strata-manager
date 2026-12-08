@@ -1,6 +1,6 @@
 import type { AppLanguage } from "@strata-manager/core";
 import { Fragment, type ReactNode } from 'react';
-import { asObject, decodeStreams, decodeStreamsLabel, gpuFieldUnavailable, gpuTelemetryDetails, normalizeMetrics, requestPrefillTokS, type JsonObject } from '@strata-manager/core';
+import { asObject, decodeStreams, decodeStreamsLabel, gpuFieldUnavailable, gpuTelemetryDetails, localizeTotalPowerNote, normalizeMetrics, requestPrefillTokS, type JsonObject } from '@strata-manager/core';
 import sprite from './official/sprite.svg';
 import { SlotMonitor } from './SlotMonitor';
 
@@ -24,6 +24,7 @@ const metricDefinitions = [
   { key: 'power', cn: '功耗', en: 'Power', icon: 'bolt', series: 'gpu_power' },
   { key: 'pcie', cn: 'PCIe', en: 'PCIe', icon: 'link', series: 'gpu_pcie_rx_mb', tone: 'info' },
   { key: 'cpu', cn: 'CPU', en: 'CPU', icon: 'cpu', series: 'cpu', max: 100 },
+  { key: 'ram', cn: '内存占用', en: 'Memory', icon: 'memory', series: 'ram_used' },
   { key: 'disk', cn: '磁盘读取', en: 'Disk read', icon: 'disk', series: 'disk_read_mb', tone: 'info' },
 ] as const;
 
@@ -91,15 +92,44 @@ export function MonitoringPage({ raw, language, showAll, onShowAll, onRequest, e
   const gpuName = typeof st.gpu_name === 'string' ? st.gpu_name : '';
   const clock = amd.clockMhz === null ? '' : `${fmt(amd.clockMhz)} MHz`;
   const gpuSub = [gpuName, clock].filter(Boolean).join(' · ');
+  const ramUsed = number(hw.ram_used), ramTotal = number(hw.ram_total);
+  const ramPercent = ratio(hw.ram_used, hw.ram_total), tempPercent = ratio(hw.gpu_temp, 100);
+  const gpuPower = metrics.gpuPower, cpuPower = metrics.cpuPower, totalPower = metrics.totalPower;
+  const powerNote = localizeTotalPowerNote(metrics.totalPowerNote, language === 'zh-CN');
+  const gpuPowerLimit = number(hw.gpu_power_limit);
+  const powerLimitSuffix = gpuPowerLimit !== null && gpuPowerLimit > 0 ? ` · ${t('上限', 'limit')} ${fmt(gpuPowerLimit)} W` : '';
+  let powerValue: string | null;
+  let powerSub: string;
+  if (totalPower !== null) {
+    powerValue = fmt(totalPower);
+    powerSub = gpuPower !== null && cpuPower !== null
+      ? `${t('整机', 'Total')} · GPU ${fmt(gpuPower)} W + CPU ${fmt(cpuPower)} W`
+      : powerNote ? `${t('整机', 'Total')} · ${powerNote}` : t('整机功率', 'Total power');
+  } else if (gpuPower !== null) {
+    powerValue = fmt(gpuPower);
+    powerSub = `${powerNote ? t(`GPU 功耗（整机功率不可用：${powerNote}）`, `GPU power (Total power unavailable: ${powerNote})`) : t('GPU 功耗（整机功率不可用）', 'GPU power (Total power unavailable)')}${powerLimitSuffix}`;
+  } else {
+    powerValue = null;
+    if (cpuPower !== null) {
+      powerSub = `${powerNote ? t(`整机功率不可用：${powerNote}`, `Total power unavailable: ${powerNote}`) : t('整机功率不可用', 'Total power unavailable')} · CPU ${fmt(cpuPower)} W`;
+    } else {
+      powerSub = powerNote ? t(`整机功率不可用：${powerNote}`, `Total power unavailable: ${powerNote}`) : (missing || t('整机功率不可用', 'Total power unavailable'));
+    }
+  }
+  const cpuHardwareSub = number(st.threads) !== null && Number(st.threads) > 0
+    ? `${number(st.cores) !== null && Number(st.cores) > 0 ? `${fmt(st.cores)} ${t('核心', 'cores')} · ` : ''}${fmt(st.threads)} ${t('线程', 'threads')}`
+    : '';
+  const cpuSub = [cpuHardwareSub, cpuPower === null ? '' : `CPU ${fmt(cpuPower)} W`].filter(Boolean).join(' · ');
   const values: Record<string, { value: unknown; unit: string; sub: string }> = {
     speed: { value: metrics.decodeTokS === null ? null : fmt(metrics.decodeTokS, 1), unit: 't/s', sub: state === 'generating' ? decodeStreamsLabel(decodeStreams(raw), language === 'zh-CN') ?? t('当前生成', 'Generating now') : last ? t('最近生成', 'Last generation') : t('生成速度', 'Generation speed') },
     prefill: { value: metrics.prefillTokS === null ? null : fmt(metrics.prefillTokS), unit: 't/s', sub: state === 'reading' ? t('当前输入处理', 'Processing input now') : state === 'generating' ? t('本次输入处理', 'Input processing this request') : last ? t('最近输入处理', 'Last input processing') : t('输入处理', 'Input processing') },
     gpu: { value: number(hw.gpu_util) === null ? null : fmt(hw.gpu_util), unit: '%', sub: multi ? per(gpu => number(gpu.util) === null ? '–' : `${fmt(gpu.util)}%`) : gpuSub ? gpuSub : st.gpu_note ? t('不可用', 'not available') : number(hw.gpu_util) === null ? missing : '' },
     vram: { value: number(hw.gpu_mem_used) === null ? null : gb(hw.gpu_mem_used), unit: number(hw.gpu_mem_total) !== null && Number(hw.gpu_mem_total) > 0 ? `/ ${gb(hw.gpu_mem_total, 0)} GB` : 'GB', sub: multi ? per(gpu => number(gpu.mem_used) === null ? '–' : `${gb(gpu.mem_used)} GB`) : number(eng.expert_slots) !== null && Number(eng.expert_slots) > 0 ? `${fmt(eng.expert_slots)} ${t('个专家已缓存', 'experts cached')}` : st.gpu_note ? t('Windows AMD 当前不可用', 'not available on Windows AMD yet') : number(hw.gpu_mem_used) === null ? missing : amd.memClockMhz !== null ? `${t('显存频率', 'memory clock')} ${fmt(amd.memClockMhz)} MHz` : '' },
     temp: { value: number(hw.gpu_temp) === null ? null : fmt(hw.gpu_temp), unit: '°C', sub: multi ? per(gpu => number(gpu.temp) === null ? '–' : `${fmt(gpu.temp)}°`) : number(hw.gpu_temp) === null ? missing : [amd.hotspotTemp === null ? '' : `${t('热点', 'hotspot')} ${fmt(amd.hotspotTemp)} °C`, amd.fanRpm === null ? '' : `${t('风扇', 'fan')} ${fmt(amd.fanRpm)} RPM`].filter(Boolean).join(' · ') },
-    power: { value: number(hw.gpu_power) === null ? null : fmt(hw.gpu_power), unit: 'W', sub: number(hw.gpu_power_limit) !== null && Number(hw.gpu_power_limit) > 0 ? `${t('上限', 'of')} ${fmt(hw.gpu_power_limit)} W${t('', ' limit')}` : number(hw.gpu_power) === null ? missing : '' },
+    power: { value: powerValue, unit: 'W', sub: powerSub },
     pcie: { value: generation === null ? null : `Gen${fmt(generation)}`, unit: number(hw.gpu_pcie_width) === null ? '' : `x${fmt(hw.gpu_pcie_width)}`, sub: number(hw.gpu_pcie_rx_mb) === null ? (generation === null ? missing : '') : `${t('传至 GPU', 'to GPU')} ${fmt(hw.gpu_pcie_rx_mb, Number(hw.gpu_pcie_rx_mb) < 10 ? 1 : 0)} MB/s${number(hw.gpu_pcie_gen) !== null && generation !== null && Number(hw.gpu_pcie_gen) < generation ? ` · ${t('空闲', 'idle')} Gen${fmt(hw.gpu_pcie_gen)}` : ''}` },
-    cpu: { value: number(hw.cpu) === null ? null : fmt(hw.cpu), unit: '%', sub: number(st.threads) !== null && Number(st.threads) > 0 ? `${number(st.cores) !== null && Number(st.cores) > 0 ? `${fmt(st.cores)} ${t('核心', 'cores')} · ` : ''}${fmt(st.threads)} ${t('线程', 'threads')}` : '' },
+    cpu: { value: number(hw.cpu) === null ? null : fmt(hw.cpu), unit: '%', sub: cpuSub },
+    ram: { value: ramUsed === null ? null : gb(ramUsed), unit: ramTotal !== null && ramTotal > 0 ? `/ ${gb(ramTotal, 0)} GiB` : 'GiB', sub: ramPercent !== null ? `${t('已用', 'Used')} ${fmt(ramPercent)}%` : '' },
     disk: { value: diskRead === null ? null : fmt(diskBig ? diskRead / 1024 : diskRead, diskBig ? 2 : diskRead < 10 ? 1 : 0), unit: diskRead === null ? '' : diskBig ? 'GB/s' : 'MB/s', sub: diskRead === null ? st.psutil ? '' : t('需要 psutil（安装时自动安装）', 'needs psutil (setup installs it)') : number(hw.disk_write_mb) === null ? '' : `${t('写入', 'write')} ${fmt(hw.disk_write_mb, 1)} MB/s` },
   };
   const metricValue = (key: string) => { const v = values[key]!; return <><span className="st-metric__value" id={`mv-${key}`}>{v.value === null ? '–' : <>{String(v.value)}{v.unit && <small>{v.unit}</small>}</>}</span><span className="st-metric__sub" id={`ms-${key}`}>{v.sub}</span></>; };
@@ -107,7 +137,7 @@ export function MonitoringPage({ raw, language, showAll, onShowAll, onRequest, e
   const used = !last && state === 'idle' ? 0 : prompt !== null && generated !== null ? prompt + generated : null;
   const contextPercent = ratio(used, eng.max_context), contextArc = contextPercent === null ? 0 : 235.6 * contextPercent / 100;
   const expertMiB = number(eng.expert_cache_mib), expertBytes = expertMiB === null ? null : expertMiB * 1048576;
-  const ramPercent = ratio(hw.ram_used, hw.ram_total), tempPercent = ratio(hw.gpu_temp, 100);
+  const totalPowerHistory = Array.isArray(history.total_power) && history.total_power.filter(v => number(v) !== null).length >= 2 ? history.total_power : null;
   const progress = (barId: string, percent: number | null, containerId?: string, tone?: string) => <div className="st-progress" id={containerId} data-tone={tone}><div className="st-progress__bar" id={barId} style={{ width: `${percent ?? 0}%` }} /></div>;
   const kept = number(raw.requests_kept) ?? (Array.isArray(raw.requests) ? requests.length : null);
   const since = (value: unknown) => { const n = number(value); if (n === null) return '–'; const secs = Math.max(0, Date.now() / 1000 - n); return secs < 60 ? t('刚刚', 'just now') : secs < 3600 ? `${fmt(secs / 60)} ${t('分钟前', 'min ago')}` : `${fmt(secs / 3600, 1)} ${t('小时前', 'h ago')}`; };
@@ -145,10 +175,11 @@ export function MonitoringPage({ raw, language, showAll, onShowAll, onRequest, e
 
       <SlotMonitor raw={raw} language={language}/>
       <div className="metrics" id="metrics">{metricDefinitions.map(definition => {
-        const max = 'max' in definition ? definition.max : definition.key === 'vram' ? number(hw.gpu_mem_total) : definition.key === 'power' ? number(hw.gpu_power_limit) : undefined;
+        const max = 'max' in definition ? definition.max : definition.key === 'vram' ? number(hw.gpu_mem_total) : definition.key === 'ram' ? ramTotal : definition.key === 'power' ? (totalPower === null ? gpuPowerLimit : undefined) : undefined;
+        const seriesValues = definition.key === 'power' && totalPower !== null && totalPowerHistory ? totalPowerHistory : history[definition.series];
         return <div className="st-card metric-card" key={definition.key}><div className="st-metric"><span className="st-metric__label"><svg className="st-icon st-icon--sm" aria-hidden="true"><use href={`${sprite}#i-${definition.icon}`} /></svg>{t(definition.cn, definition.en)}</span>
           {definition.key === 'speed' ? <div className="speed-values"><div>{metricValue('speed')}</div><div className="speed-prefill">{metricValue('prefill')}</div></div> : metricValue(definition.key)}
-          <svg className="st-metric__spark" id={`sp-${definition.key}`} viewBox="0 0 100 32" preserveAspectRatio="none" data-tone={'tone' in definition ? definition.tone : undefined}><SparkPaths values={history[definition.series]} max={max} />{definition.key === 'speed' && <g id="sp-prefill" className="speed-prefill"><SparkPaths values={history.prefill_tok_s_mean} /></g>}</svg>
+          <svg className="st-metric__spark" id={`sp-${definition.key}`} viewBox="0 0 100 32" preserveAspectRatio="none" data-tone={'tone' in definition ? definition.tone : undefined}><SparkPaths values={seriesValues} max={max} />{definition.key === 'speed' && <g id="sp-prefill" className="speed-prefill"><SparkPaths values={history.prefill_tok_s_mean} /></g>}</svg>
         </div></div>;
       })}</div>
 

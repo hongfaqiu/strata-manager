@@ -1769,7 +1769,7 @@ mod tests {
     fn modal_menu_input_coalesces_without_losing_latest_sample_or_preferences() {
         let mut incoming = Incoming::default();
         for counter in 0..10000 {
-            let mut values = [None; 11];
+            let mut values = [None; 12];
             values[0] = Some(counter as f64);
             incoming.store_sample(Sample {
                 state: "Generating".into(),

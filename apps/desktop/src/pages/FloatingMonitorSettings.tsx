@@ -27,7 +27,7 @@ interface Props {
 
 const exampleMetric = normalizeMetrics({
   live: { state: 'generating', tok_s: 48.6, prefill_tok_s_mean: 1280, running: 1, queued: 0 },
-  hardware: { gpu_util: 76, gpu_mem_used: 19.8 * 1024 ** 3, gpu_mem_total: 24 * 1024 ** 3, cpu: 22, ram_used: 28.4 * 1024 ** 3, ram_total: 64 * 1024 ** 3, gpu_temp: 62, gpu_power: 184 },
+  hardware: { gpu_util: 76, gpu_mem_used: 19.8 * 1024 ** 3, gpu_mem_total: 24 * 1024 ** 3, cpu: 22, ram_used: 28.4 * 1024 ** 3, ram_total: 64 * 1024 ** 3, gpu_temp: 62, gpu_power: 184, cpu_power: 64, total_power: 248, total_power_note: '整机功率 = GPU + CPU（Linux RAPL）' },
   requests: [{ hit_rate: 0.72 }],
 });
 
@@ -37,7 +37,7 @@ const exampleHistory: MonitorPoint[] = [0.66, 0.78, 0.73, 0.87, 0.93, 0.84, 1.04
   values: {
     generation: 48.6 * factor, prefill: 1280 * (1.8 - 0.8 * factor),
     gpu: 76 * factor, vram: 19.8 * (0.95 + 0.05 * factor), cpu: 22 * factor, ram: 28.4 * (0.97 + 0.03 * factor),
-    temperature: 62 * (0.9 + 0.1 * factor), power: 184 * factor, running: 1, queued: 0, cache: null,
+    temperature: 62 * (0.9 + 0.1 * factor), power: 184 * factor, totalPower: 248 * factor, running: 1, queued: 0, cache: null,
   },
 }));
 

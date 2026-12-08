@@ -31,3 +31,15 @@ test('cpu occupancy is kept when the model is not loaded, including a measured z
   assert.equal(monitorValues({ cpuUtil: 120 }, false).cpu, null);
   assert.equal(monitorValues({}, false).cpu, null);
 });
+
+test('totalPower reads total system power separately from GPU power and stays null when unavailable', () => {
+  const both = monitorValues({ gpuPower: 220, totalPower: 285 }, true);
+  assert.equal(both.power, 220);
+  assert.equal(both.totalPower, 285);
+  const gpuOnly = monitorValues({ gpuPower: 220, totalPower: null }, true);
+  assert.equal(gpuOnly.power, 220);
+  assert.equal(gpuOnly.totalPower, null);
+  assert.equal(monitorValues({ totalPower: 0 }, false).totalPower, 0);
+  assert.equal(monitorValues({ totalPower: -10 }, true).totalPower, null);
+  assert.equal(monitorValues({ totalPower: Number.NaN }, true).totalPower, null);
+});
