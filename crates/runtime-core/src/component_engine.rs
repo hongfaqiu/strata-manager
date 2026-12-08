@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 
 pub const REFERENCE_PREFIX: &str = "component:";
 const COMPONENT_ID: &str = "strata-engine";
-const SHAPE_Q4_LITE_ID: &str = "strata-q4-lite";
-const SHAPE_Q4_LITE_NAME: &str = "q4_lite";
+pub const SHAPE_Q4_LITE_ID: &str = "strata-q4-lite";
+pub const SHAPE_Q4_LITE_NAME: &str = "q4_lite";
 const MANIFEST: &str = "engine-component.json";
 const MAX_PACKAGES: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
@@ -340,7 +340,7 @@ fn shape_missing_reason(component_id: &str, detail: &str) -> String {
     )
 }
 
-fn resolve_shape_in(
+pub fn resolve_shape_in(
     components: &Path,
     component_id: &str,
     shape: &str,

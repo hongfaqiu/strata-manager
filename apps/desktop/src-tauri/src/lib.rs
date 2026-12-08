@@ -1005,6 +1005,54 @@ async fn fetch_dflash2(state: State<'_, ClientState>, profile: Value) -> Result<
     }
 }
 
+/// Discovery status of the `strata-q4-lite` shape engine (installed version + feed packages).
+#[tauri::command]
+async fn shape_engine_status(
+    state: State<'_, ClientState>,
+    force: Option<bool>,
+) -> Result<Value, String> {
+    match state
+        .ipc
+        .request(
+            "shape_engine_status_v1",
+            json!({"force": force.unwrap_or(false)}),
+        )
+        .await
+    {
+        Ok(value) => Ok(value),
+        Err(error) if error.code == "unknown_method" => Ok(json!({
+            "shape": "q4_lite",
+            "componentId": "strata-q4-lite",
+            "platform": strata_runtime_core::component_engine::host_platform(),
+            "installedVersion": null,
+            "available": false,
+            "variants": [],
+            "unavailableReason": "后台服务版本较旧，不支持安装 strata-q4-lite；请重启 Strata Manager 后重试 / The background service is older and cannot install strata-q4-lite; restart Strata Manager and retry"
+        })),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
+/// Download, verify, and install the `strata-q4-lite` shape engine as a background task.
+#[tauri::command]
+async fn install_shape_engine(
+    state: State<'_, ClientState>,
+    asset_name: Option<String>,
+) -> Result<Value, String> {
+    let params = match asset_name.filter(|s| !s.trim().is_empty()) {
+        Some(name) => json!({"assetName": name}),
+        None => json!({}),
+    };
+    match state.ipc.request("install_shape_engine_v1", params).await {
+        Ok(value) => Ok(value),
+        Err(error) if error.code == "unknown_method" => Err(
+            "后台服务版本较旧，不支持安装 strata-q4-lite；请重启 Strata Manager 后重试 / The background service is older and cannot install strata-q4-lite; restart Strata Manager and retry"
+                .into(),
+        ),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 /// Validates a user-supplied DF2P v1 DFlash2 pack file (header + index bounds, read-only).
 #[tauri::command]
 async fn check_dflash2_pack(state: State<'_, ClientState>, path: String) -> Result<Value, String> {
@@ -2477,6 +2525,8 @@ pub fn run() {
             runtime_cpu_check,
             dflash2_status,
             fetch_dflash2,
+            shape_engine_status,
+            install_shape_engine,
             check_dflash2_pack,
             running_drafting,
             runtime_update_info,

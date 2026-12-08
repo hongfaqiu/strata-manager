@@ -10,6 +10,8 @@ export interface RuntimeUpdateInfo {
   assets: RuntimeReleaseAsset[];
   /** DeepSeek-V4.1 engine packages from the signed feed (`dsv41` member). */
   dsv41Assets?: RuntimeReleaseAsset[];
+  /** Qwen4 shape engine (`strata-q4-lite`) packages from the signed feed (`shape_engines` member). */
+  shapeQ4LiteAssets?: RuntimeReleaseAsset[];
   sourceRevision?: string;
   sourceArchiveUrl?: string;
   selectedAsset?: string;
@@ -31,7 +33,7 @@ export interface RuntimeReleaseAsset {
    * package. Linux splits it into `hip-rx7900` (RX 7000) and `hip-halo` (Strix Halo). Strata 0.2.2 adds RX 6000:
    * `hip-rx6000` on Linux and `hip-rdna2` on Windows (built, not tested by upstream on a real card).
    */
-  variant: 'cuda13' | 'cuda12' | 'hip' | 'hip-rdna3' | 'hip-rx7900' | 'hip-halo' | 'hip-rx6000' | 'hip-rdna2';
+  variant: 'cuda13' | 'cuda12' | 'hip' | 'hip-rdna3' | 'hip-rx7900' | 'hip-halo' | 'hip-rx6000' | 'hip-rdna2' | 'metal' | 'sycl' | 'sycl-port';
   /** Strata 0.2+ component package: its engine version (legacy ZIPs share the release version). */
   engineVersion?: string;
   manifestSha256?: string;

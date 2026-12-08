@@ -12,6 +12,7 @@ import { ModelLocationStrip } from './StorageLocation';
 import { ResourceAssessmentPanel } from './ResourceAssessmentPanel';
 import { ContextExtensionNotice } from './ContextExtensionNotice';
 import { OrcaImportPanel } from './OrcaImportPanel';
+import { ShapeEnginePanel } from './ShapeEnginePanel';
 import { ExistingModelPanel, type LocalSetupRequest } from './ExistingModelPanel';
 import { existingModelCopy } from './existingModelCopy';
 import { orcaCopy } from './orcaCopy';
@@ -341,7 +342,7 @@ export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallback
         <div className="model-download-detail-heading"><span className="model-download-family">{entry.family}</span><h3 ref={detailHeading} tabIndex={-1}>{entry.name}</h3><a href={entry.source} target="_blank" rel="noreferrer">{text('官方目录', 'Official catalog')}<ArrowUpRight size={13}/></a><p>{familyDescription(entry.family, zh)}{text('。选择适合自己的量化版本。', '. Choose a quantization for your setup.')}</p></div>
         <fieldset className="model-download-variants" disabled={submitting}><legend>{text('1. 选择量化版本', '1. Choose a quantization')}</legend><div className="model-download-variant-head" aria-hidden="true"><span>{text('量化', 'Quantization')}</span><span>{text('下载大小', 'Download size')}</span><span>{text('参考 RAM', 'RAM guidance')}</span><span>{machineMemoryGB ? text(`本机 ${Math.round(machineMemoryGB)} GB`, `This machine ${Math.round(machineMemoryGB)} GB`) : text('适配', 'Fit')}</span><span>{copy.colSpeed}</span></div>{entry.quants.map(variant => { const details = entry.quantInfo[variant]; return <label key={variant} className={`model-download-variant${quant === variant ? ' is-selected' : ''}`}><span><Radio name="model-download-quant" value={variant} checked={quant === variant} onChange={() => setSelection({ quant: variant })}/><span>{variant}</span>{deepseek ? <>{variant === recommendedQuant && <small className="model-download-recommended" data-testid="dsv41-recommended">{text('推荐', 'Recommended')}</small>}{details?.manualOnly && <small className="model-download-manual">{text('仅手动选择', 'Manual only')}</small>}</> : variant === entry.quants[0] && <small>{text('起步版本', 'Starter')}</small>}</span><span>{details?.downloadGB ?? '—'} GB</span><span>{details?.ramGB ?? '—'} GB</span><span className="d2-variant-fit">{(() => { const live = quantLive(entry, variant, tasks, liveLocal, machineMemoryGB, packagePlatform, found); return <>{machineMemoryGB && details ? <D2DotAxis value={details.ramGB} max={maxRam} limit={machineMemoryGB} warn={live.fit !== 'fits'} label={fitLabel(live.fit)}/> : null}<small className={live.onDisk && !live.downloading ? 'is-ondisk' : `is-${live.fit ?? 'unknown'}`}>{live.downloading ? (live.progress !== undefined ? `${text('下载中', 'Downloading')} ${Math.round(live.progress)}%` : text('下载中', 'Downloading')) : live.local ? text('已下载', 'Downloaded') : live.onDisk ? onboard.onDisk : fitLabel(live.fit)}</small></>; })()}</span><span><EstimateCell estimate={core.estimatePerformance(entry.family, variant, hardware)} copy={copy}/></span></label>; })}</fieldset><MemoryNote estimate={core.estimatePerformance(entry.family, quant, hardware)} memoryGB={machineMemoryGB} copy={copy}/><p className="cat-note">{basisText(core.estimatePerformance(entry.family, quant, hardware), copy)}</p>
         {(info?.experimental || info?.nvidiaOnly || info?.visionUntested || info?.minEngine) && <p className="model-download-variant-warning">{[info.experimental && text('实验版本', 'Experimental'), info.nvidiaOnly && text('仅支持 NVIDIA', 'NVIDIA only'), info.visionUntested && text('图像能力未验证', 'Vision unverified'), info.minEngine && text(`需要引擎 ${info.minEngine}+`, `Needs engine ${info.minEngine}+`)].filter(Boolean).join(' · ')}</p>}
-        {entry.family === 'qwen4' && <Qwen4Panel language={language} quant={quant}/>}
+        {entry.family === 'qwen4' && <Qwen4Panel language={language} quant={quant} desktop={desktop}/>}
         {entry.family === 'ling32' && <Ling32Panel language={language} quant={quant}/>}
         {entry.family === 'nvfp4' && <Nvfp4Panel language={language} quant={quant} images={images} disk={disk.data}/>}
         {deepseek && <Deepseek41Panel language={language} quant={quant} memoryGB={machineMemoryGB} gpus={gpus} disk={disk.data} recommended={recommendedQuant}/>}
@@ -361,12 +362,13 @@ const gb = (bytes: number | null | undefined) => bytes == null ? undefined : byt
 /** "IST-DAS-2.25bpw" → "2.25 bpw"; other names as they are. */
 const quantLabel = (quant: string) => /^IST-DAS-(\d+(?:\.\d+)?)bpw$/.exec(quant)?.[1]?.concat(' bpw') ?? quant;
 
-/** Qwen4-35B-A3B experimental disclaimer and per-quant extra disk / platform note. */
-function Qwen4Panel({ language, quant }: { language: AppLanguage; quant: string }) {
+/** Qwen4-35B-A3B experimental disclaimer, strata-q4-lite shape engine installer, and per-quant extra disk note. */
+function Qwen4Panel({ language, quant, desktop }: { language: AppLanguage; quant: string; desktop: boolean }) {
   const zh = language === 'zh-CN', text = (cn: string, en: string) => zh ? cn : en;
   const info = core.MODEL_CATALOG.find(model => model.family === 'qwen4')?.quantInfo[quant];
   return <section className="qwen4-experimental-panel" data-testid="qwen4-panel" aria-label={text('Qwen4-35B-A3B 实验性说明', 'Qwen4-35B-A3B experimental notice')}>
-    <p className="qwen4-experimental-notice" data-testid="qwen4-experimental-notice">{text('实验性：Manager 尚未在真机上验证本模型的完整安装与启动流程，安装由上游 Strata 完成。', 'Experimental: Manager has not verified the full install and launch flow for this model on real hardware; installation is done by upstream Strata.')}</p>
+    <p className="qwen4-experimental-notice" data-testid="qwen4-experimental-notice">{text('实验性：Manager 尚未在真机上验证本模型的完整安装与启动流程；Manager 现可直接下载并安装 strata-q4-lite 形状引擎。', 'Experimental: Manager has not verified the full install and launch flow for this model on real hardware; Manager can now download and install the strata-q4-lite shape engine.')}</p>
+    <ShapeEnginePanel language={language} desktop={desktop}/>
     {info?.qualityNote && <p>{text(info.qualityNote.zh, info.qualityNote.en)}</p>}
     {info?.extraDiskGB && <p>{text(`下载之外，安装时还需约 ${info.extraDiskGB} GB 额外磁盘空间（trunk view + iq_pack + MTP 运行时）。`, `Beyond the download, install writes about ${info.extraDiskGB} GB more on disk (trunk view + iq_pack + MTP runtime).`)}</p>}
   </section>;

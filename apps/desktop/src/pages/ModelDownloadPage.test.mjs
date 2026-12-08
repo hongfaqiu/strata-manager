@@ -166,6 +166,7 @@ function makePageFixture({ defaultsQuery, diskQuery, downloadedModels = [] } = {
       if (name === './ResourceAssessmentPanel') return { ResourceAssessmentPanel: 'ResourceAssessmentPanel' };
       if (name === './ContextExtensionNotice') return { ContextExtensionNotice: 'ContextExtensionNotice' };
       if (name === './OrcaImportPanel') return { OrcaImportPanel: 'OrcaImportPanel' };
+      if (name === './ShapeEnginePanel') return { ShapeEnginePanel: 'ShapeEnginePanel' };
       if (name === './ExistingModelPanel') return { ExistingModelPanel: 'ExistingModelPanel' };
       if (name === './existingModelCopy') return { existingModelCopy: lang => ({ title: lang === 'zh-CN' ? '使用已有模型' : 'Use an existing model' }) };
       if (name === './orcaCopy') return { orcaCopy: { 'zh-CN': { title: 'ORCA', badge: 'b' }, en: { title: 'ORCA', badge: 'b' } } };
@@ -512,4 +513,135 @@ test('SetupDiskStatus localizes structured disk reasons in zh and en and falls b
   assert.ok(enAlert);
   assert.match(textOf(enAlert), /D:\\ has 18\.20 GB free, 40\.50 GB more needed\./);
   assert.doesNotMatch(textOf(enAlert), /[\u4e00-\u9fff]/);
+});
+
+const shapePanelSource = ts.transpileModule(
+  readFileSync(new URL('./ShapeEnginePanel.tsx', import.meta.url), 'utf8'),
+  { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } },
+).outputText;
+
+const runtimeDownload = loadTs('../../../../packages/core/src/runtime-download.ts', { './bridge': {} });
+const shapeEngineCore = loadTs('../../../../packages/core/src/shape-engine.ts', { './runtime-download': runtimeDownload });
+
+test('ShapeEnginePanel renders all 4 states in zh-CN and en with zero CJK characters in English', () => {
+  const renderPanel = (language, statusData) => {
+    const slots = [];
+    let cursor = 0;
+    const module = { exports: {} };
+    vm.runInNewContext(shapePanelSource, {
+      module,
+      exports: module.exports,
+      require: name => {
+        if (name.endsWith('.css')) return {};
+        if (name === 'react') {
+          return {
+            useState: initial => {
+              const i = cursor++;
+              if (!(i in slots)) slots[i] = typeof initial === 'function' ? initial() : initial;
+              return [slots[i], next => { slots[i] = typeof next === 'function' ? next(slots[i]) : next; }];
+            },
+            useEffect: () => {},
+          };
+        }
+        if (name === 'react/jsx-runtime') return { jsx, jsxs: jsx, Fragment: 'Fragment' };
+        if (name === 'lucide-react') return new Proxy({}, { get: (_, prop) => String(prop) });
+        if (name === '@tanstack/react-query') {
+          return {
+            useQueryClient: () => ({ invalidateQueries: () => Promise.resolve() }),
+            useQuery: () => ({ data: statusData, isPending: false, isError: false, error: null, refetch: () => Promise.resolve() }),
+          };
+        }
+        if (name === '../OfficialControls') return { Dropdown: 'Dropdown' };
+        if (name === '@strata-manager/core') {
+          return {
+            ...shapeEngineCore,
+            normalizeError: cause => ({ message: cause instanceof Error ? cause.message : String(cause) }),
+            shapeEngineStatus: async () => statusData,
+            installShapeEngine: async () => ({ id: 't', kind: 'install-shape-engine', state: 'running', message: '', startedAt: 1 }),
+            cancelTask: async () => undefined,
+          };
+        }
+        return {};
+      },
+    });
+    return module.exports.ShapeEnginePanel({ language, desktop: true });
+  };
+
+  const variants = [
+    {
+      assetName: 'strata-q4-lite-0.1.77-windows-x86_64-cuda-cuda13.tar.gz',
+      version: '0.1.77',
+      platform: 'windows-x86_64',
+      backend: 'cuda',
+      variant: 'cuda13',
+      size: 694_765_674,
+      archs: ['sm_86', 'sm_120'],
+      nvidiaMinDriver: '580.65',
+      recommended: true,
+      compatible: true,
+    },
+  ];
+
+  // 1. Not installed & downloadable
+  for (const lang of ['zh-CN', 'en']) {
+    const tree = renderPanel(lang, { shape: 'q4_lite', componentId: 'strata-q4-lite', platform: 'windows-x86_64', available: true, variants });
+    const btn = byTestId(tree, 'shape-engine-install-btn');
+    assert.ok(btn, `${lang}: install button must be shown`);
+    const allText = textOf(tree);
+    assert.match(allText, lang === 'zh-CN' ? /下载并安装 strata-q4-lite/ : /Download & install strata-q4-lite/);
+    if (lang === 'en') assert.doesNotMatch(allText, /[\u4e00-\u9fff]/);
+  }
+
+  // 2. Downloading with progress
+  for (const lang of ['zh-CN', 'en']) {
+    const tree = renderPanel(lang, {
+      shape: 'q4_lite',
+      componentId: 'strata-q4-lite',
+      platform: 'windows-x86_64',
+      available: true,
+      variants,
+      task: { id: 't1', kind: 'install-shape-engine', state: 'running', message: '下载进度：256.0 MB / 694.8 MB（37%）', startedAt: 1 },
+    });
+    const bar = byTestId(tree, 'shape-engine-progress');
+    assert.ok(bar, `${lang}: progress bar must be shown`);
+    assert.equal(bar.props['aria-valuenow'], 37);
+    assert.equal(byTestId(tree, 'shape-engine-install-btn'), undefined);
+    const allText = textOf(tree);
+    if (lang === 'en') assert.doesNotMatch(allText, /[\u4e00-\u9fff]/);
+  }
+
+  // 3. Installed & usable (download button hidden)
+  for (const lang of ['zh-CN', 'en']) {
+    const tree = renderPanel(lang, {
+      shape: 'q4_lite',
+      componentId: 'strata-q4-lite',
+      platform: 'macos-arm64',
+      installedVersion: '0.1.77',
+      installedBackend: 'metal',
+      available: true,
+      variants,
+    });
+    assert.equal(byTestId(tree, 'shape-engine-install-btn'), undefined, `${lang}: download button must be hidden when installed`);
+    const badge = byTestId(tree, 'shape-engine-installed-badge');
+    assert.ok(badge);
+    assert.match(textOf(badge), lang === 'zh-CN' ? /已安装 strata-q4-lite 0\.1\.77/ : /Installed strata-q4-lite 0\.1\.77/);
+    if (lang === 'en') assert.doesNotMatch(textOf(tree), /[\u4e00-\u9fff]/);
+  }
+
+  // 4. Feed has no package for this platform -> upstream guidance, download button hidden
+  for (const lang of ['zh-CN', 'en']) {
+    const tree = renderPanel(lang, {
+      shape: 'q4_lite',
+      componentId: 'strata-q4-lite',
+      platform: 'freebsd-x86_64',
+      available: false,
+      variants: [],
+      unavailableReason: '此平台（freebsd-x86_64）暂无 strata-q4-lite 官方包 / No official strata-q4-lite package for this platform (freebsd-x86_64)',
+    });
+    assert.equal(byTestId(tree, 'shape-engine-install-btn'), undefined, `${lang}: download button must be hidden when unavailable`);
+    const guidance = byTestId(tree, 'shape-engine-upstream-guidance');
+    assert.ok(guidance);
+    assert.match(textOf(guidance), lang === 'zh-CN' ? /去上游安装/ : /Install from upstream Strata/);
+    if (lang === 'en') assert.doesNotMatch(textOf(tree), /[\u4e00-\u9fff]/);
+  }
 });

@@ -1,0 +1,247 @@
+{
+ "archs": [
+  "apple-gpu"
+ ],
+ "backend": "metal",
+ "build_id": "c6957016d3345de2c4e1c8121cbf5f11dc6e0250+metal",
+ "entrypoint": "strata",
+ "files": [
+  {
+   "bytes": 5512592,
+   "path": "strata",
+   "sha256": "ca5dc6a15534009f3997cd33ecccc5fd4d9d74b135a0b3ded9b88858b19d0577"
+  },
+  {
+   "bytes": 261,
+   "path": "BUILD.json",
+   "sha256": "e99b68c9ff6c5c26f8a5fa945e24ad383646fe1198b5cf25eedb2b9a05574bc7"
+  },
+  {
+   "bytes": 425196,
+   "path": "metal/data/draft_vocab.bin",
+   "sha256": "b1e1d3a7a9e4bf862dcd5923ce661fb59bbd07907e594df5cf86a62ac235cb91"
+  },
+  {
+   "bytes": 196632,
+   "path": "metal/data/expert-profile.bin",
+   "sha256": "8f59b4aa8873209dff11c11e37bcda9529a1335b724a1afeea37bf6388975baf"
+  },
+  {
+   "bytes": 45821,
+   "path": "metal/engine-msl/dflash2.metal",
+   "sha256": "ae82d0ec580ee0d27f14bd03591b376b5d9037833ce895fa9fbb7c4098051322"
+  },
+  {
+   "bytes": 46364,
+   "path": "metal/engine-msl/ggml_grids.h",
+   "sha256": "7eedd4057935af9879ab660d0f97f38847517bf7a71de1ba290ccf3dcacd3450"
+  },
+  {
+   "bytes": 9459,
+   "path": "metal/engine-msl/loop.metal",
+   "sha256": "0374312dcddeadd6078bb2c654b6c4cf245e0bc52df9a8c4db68d1687786acb4"
+  },
+  {
+   "bytes": 4972,
+   "path": "metal/engine-msl/mtp.metal",
+   "sha256": "9ac23820a822f69d2f9416f82ca5df7804c895061fcfb0f75eba3605faf23bfd"
+  },
+  {
+   "bytes": 4476,
+   "path": "metal/engine-msl/mtp_chain.metal",
+   "sha256": "5d0876818c854100b481012b31cc0c36fc450fce19f2b174e499e203c77da42b"
+  },
+  {
+   "bytes": 5581,
+   "path": "metal/engine-msl/ple.metal",
+   "sha256": "879a78bb40ac8f8ed1d2ee66e0833d29b1135c51b9d59d59eb4bf68e3ef02ac1"
+  },
+  {
+   "bytes": 9115,
+   "path": "metal/kernels/alu_bench.metal",
+   "sha256": "ee66e276756709d68bf32ceef5013020b1ec021e9c1c3c3369be90155cefd18d"
+  },
+  {
+   "bytes": 4697,
+   "path": "metal/kernels/dense_mm.metal",
+   "sha256": "635173283f023bd7e365d8d1250726d23ccf1ee23c1f728eb9d8ef68639b01c0"
+  },
+  {
+   "bytes": 11491,
+   "path": "metal/kernels/gdn.metal",
+   "sha256": "149710c226e722904b38aacc040aa57f3ce1e848ee5cdf7ebc5aa481277cc38c"
+  },
+  {
+   "bytes": 43549,
+   "path": "metal/kernels/gdn_prompt.metal",
+   "sha256": "59fbabd1cf35f746f7bbebdb98929beb64510b3f9dc5deb1c25e763b49610eca"
+  },
+  {
+   "bytes": 4561,
+   "path": "metal/kernels/gdn_tprobe.metal",
+   "sha256": "4338a1d0ece57cfa8dc8e3d19b702ea751f6ce9ff956ce3657771960cc710c32"
+  },
+  {
+   "bytes": 19827,
+   "path": "metal/kernels/gemv.metal",
+   "sha256": "b5c264a32c2786ebd8b3c4b50deead30880dd7d4f4c499efbbd39539a2f2c7b8"
+  },
+  {
+   "bytes": 3962,
+   "path": "metal/kernels/gemvu.metal",
+   "sha256": "a976c70a1ec16824d2811a92df654e749468b65de2076992f1eda70174e71ce9"
+  },
+  {
+   "bytes": 4319,
+   "path": "metal/kernels/glue.metal",
+   "sha256": "84b59963f403afc6e77fc766247e96edd3ac99ff9a6eb687201cba11f74a3941"
+  },
+  {
+   "bytes": 14919,
+   "path": "metal/kernels/gr.metal",
+   "sha256": "18b24dc55f792a944b1babde8b3c58ab1d6e30e718ef2756246477f12dd8cac7"
+  },
+  {
+   "bytes": 17459,
+   "path": "metal/kernels/gr2.metal",
+   "sha256": "0b09f32d9fa6c634b974efa950016598b1cb153f5dc71210460cf79f2679ed4c"
+  },
+  {
+   "bytes": 2820,
+   "path": "metal/kernels/gridbar.metal",
+   "sha256": "54312af1cbff3abfffe3ecff65def5d576c5a2438232c61aa34ab56882fa7612"
+  },
+  {
+   "bytes": 10236,
+   "path": "metal/kernels/hcf.metal",
+   "sha256": "3f4b9000f214c77a22ce05a2b8a46e676e8420e1d9832ec5943a687236677b12"
+  },
+  {
+   "bytes": 5724,
+   "path": "metal/kernels/mm_bench.metal",
+   "sha256": "eab8a1ab0b0d6534f443e81684a2b5d245ab54e3ce34b8a8975fec20af97473a"
+  },
+  {
+   "bytes": 1590,
+   "path": "metal/kernels/mm_i8.metal",
+   "sha256": "2af9c524e2de7ec3c80fb00bdabac54464ed915a3ab57dbd2206516fbf8eae1b"
+  },
+  {
+   "bytes": 11559,
+   "path": "metal/kernels/mma.metal",
+   "sha256": "1687f50f344da1a573c786208867d04e61876282e0f639f9cb87d2844fabdfc4"
+  },
+  {
+   "bytes": 32740,
+   "path": "metal/kernels/moe.metal",
+   "sha256": "028b3d6bd69bc34c0b776198f63b323e0767235ac7281a6475e688acb33ade23"
+  },
+  {
+   "bytes": 95955,
+   "path": "metal/kernels/moe_mm.metal",
+   "sha256": "392e8d211598ab5ff4f9061250cd3cd61220455cc116a740e09d81b01855070a"
+  },
+  {
+   "bytes": 9774,
+   "path": "metal/kernels/moeu.metal",
+   "sha256": "6f1794b4b0668b9f530e43faff9a50a3df598b8e73fa3ab952e18e0e3a3f9570"
+  },
+  {
+   "bytes": 9456,
+   "path": "metal/kernels/prompt.metal",
+   "sha256": "5df299415ff09f6c2c378baafb714ae4093cef241612452cf4a9ac75c2a9d859"
+  },
+  {
+   "bytes": 15275,
+   "path": "metal/kernels/q4m_mm.metal",
+   "sha256": "ae8c7b701936f4c7afd736aedcb80cb12f64e473a3c4bb8741e2172e9fa7ab02"
+  },
+  {
+   "bytes": 21377,
+   "path": "metal/kernels/q4m_moe.metal",
+   "sha256": "7f92f53bdc0e0048deef5da82c622bcab2cd063de863206c74e34c57a548a2ee"
+  },
+  {
+   "bytes": 23942,
+   "path": "metal/kernels/qsa.metal",
+   "sha256": "98c89b4e46315e196e9adbda697785e11fe6a56dae0ce015e72bdf962dec0669"
+  },
+  {
+   "bytes": 14178,
+   "path": "metal/kernels/qsa2.metal",
+   "sha256": "a1fdfbb64ed40e4824a11bba0a19155883132aa2bcc32661023073ce8695c00b"
+  },
+  {
+   "bytes": 23477,
+   "path": "metal/kernels/qsa_prompt.metal",
+   "sha256": "49d47e9607302898f0750b31da778890fc060e78e55ce31d334d53083be6064f"
+  },
+  {
+   "bytes": 4707,
+   "path": "metal/kernels/qsab.metal",
+   "sha256": "3bc631c5cf7fe6cc71e503c75a71f3c1d170b7c9ad53cc16cf1b6924467d208b"
+  },
+  {
+   "bytes": 57060,
+   "path": "metal/kernels/quant.metal",
+   "sha256": "c07eafeebf4c50c92a6796d94ec50b5dbc004e4e2ce1b61dbde7727d336be066"
+  },
+  {
+   "bytes": 4153,
+   "path": "metal/kernels/router.metal",
+   "sha256": "77dfd908b61431c35d97eb4e7729ab5d59f7faf6d2d7530bfc589f6e2d295ee7"
+  },
+  {
+   "bytes": 2985,
+   "path": "metal/kernels/rt_bench.metal",
+   "sha256": "f7659ba9ccec4fa5bb6e6141f146d88d159680b9f06f5705fa6f3a6f82097151"
+  },
+  {
+   "bytes": 10358,
+   "path": "metal/kernels/sample.metal",
+   "sha256": "6690af615cdb29f56c9c9902e7e71ff8b6b9fab899a7c401a65770bc818f6ded"
+  },
+  {
+   "bytes": 21852,
+   "path": "metal/kernels/sk_codes.metal",
+   "sha256": "41a43187fdbbf7c26bcd2e2db7f8a6a4504a8762aaed9b9d2cb0f77f61e22afb"
+  },
+  {
+   "bytes": 30621,
+   "path": "metal/kernels/units.metal",
+   "sha256": "e847d6e006cb4b2464958eb501fcbdf0f95efce564b77270e1796639deda51a8"
+  },
+  {
+   "bytes": 600,
+   "path": "metal/kernels/wrap_probe.metal",
+   "sha256": "7ed1743df1900f09f81209e9693548651590edaddbc6510b0af269f40bf8da03"
+  },
+  {
+   "bytes": 135780,
+   "path": "metal/strata-quant-common.h",
+   "sha256": "4fdfec7553436c5c9e439540b523301c197cc480b23743529a0760c9fd7e95af"
+  },
+  {
+   "bytes": 484416,
+   "path": "strata-vision",
+   "sha256": "6461f89390703a0de0da9d9385a17f6cb24aac0e599e9f751f84894ebc15f932"
+  },
+  {
+   "bytes": 4867,
+   "path": "licenses/strata-static-components.txt",
+   "sha256": "f97bbda06aaa8aac6160b93afbbf02f92b7982e02f837d5dcea71d8481e88107"
+  }
+ ],
+ "id": "strata-q4-lite",
+ "min_driver": {},
+ "name": "strata-q4-lite",
+ "platform": "macos-arm64",
+ "schema_version": 2,
+ "shape": "q4_lite",
+ "signature": {
+  "alg": "ed25519",
+  "key_id": "5d1bc23abbeffd0d",
+  "value": "0Erl2UBPYTcKPIZ2Q9hE2MgqGf/RgffiK19ttlEoMnExNeagI+B2nKvONE5KZJTKYwUftXtjutD66zegDJfXDA=="
+ },
+ "version": "0.1.77"
+}
