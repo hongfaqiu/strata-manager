@@ -399,6 +399,17 @@ test('resolveModelDownloadPrepareStatus respects priority order and covers relea
   assert.match(resolveModelDownloadPrepareStatus({ ...base, releaseBlocked: true, language: 'en' }).message, /Strata release too old/);
   assert.match(resolveModelDownloadPrepareStatus({ ...base, engineBlocked: true, language: 'zh-CN' }).message, /引擎版本不足/);
   assert.match(resolveModelDownloadPrepareStatus({ ...base, engineBlocked: true, language: 'en' }).message, /Engine too old/);
+  const shapeMissing = { shape: 'q4_lite', label: 'strata-q4-lite', minEngine: '0.1.74', ok: false, reason: 'missing' };
+  const shapeTooOld = { shape: 'q4_lite', label: 'strata-q4-lite', minEngine: '0.1.74', currentVersion: '0.1.73', ok: false, reason: 'too-old' };
+  assert.equal(resolveModelDownloadPrepareStatus({ ...base, releaseBlocked: true, shapeEngineGate: shapeMissing }).kind, 'release-blocked');
+  assert.equal(resolveModelDownloadPrepareStatus({ ...base, shapeEngineGate: shapeMissing, busy: true }).kind, 'shape-engine-missing');
+  assert.equal(resolveModelDownloadPrepareStatus({ ...base, shapeEngineGate: shapeTooOld, busy: true }).kind, 'shape-engine-too-old');
+  assert.match(resolveModelDownloadPrepareStatus({ ...base, shapeEngineGate: shapeMissing, language: 'zh-CN' }).message, /strata-q4-lite/);
+  assert.match(resolveModelDownloadPrepareStatus({ ...base, shapeEngineGate: shapeMissing, language: 'en' }).message, /strata-q4-lite/);
+  assert.doesNotMatch(resolveModelDownloadPrepareStatus({ ...base, shapeEngineGate: shapeMissing, language: 'en' }).message, /[\u4e00-\u9fff]/);
+  assert.match(resolveModelDownloadPrepareStatus({ ...base, shapeEngineGate: shapeTooOld, language: 'zh-CN' }).message, /strata-q4-lite/);
+  assert.match(resolveModelDownloadPrepareStatus({ ...base, shapeEngineGate: shapeTooOld, language: 'en' }).message, /strata-q4-lite/);
+  assert.doesNotMatch(resolveModelDownloadPrepareStatus({ ...base, shapeEngineGate: shapeTooOld, language: 'en' }).message, /[\u4e00-\u9fff]/);
   assert.match(resolveModelDownloadPrepareStatus({ ...base, settingsOpen: true, language: 'zh-CN' }).message, /请先关闭「模型下载配置」对话框/);
   assert.match(resolveModelDownloadPrepareStatus({ ...base, settingsOpen: true, language: 'en' }).message, /Close the "Download settings" dialog first/);
   assert.match(resolveModelDownloadPrepareStatus({ ...base, contextValid: false, language: 'zh-CN' }).message, /512–1,048,576/);
@@ -512,4 +523,119 @@ test('SetupDiskStatus localizes structured disk reasons in zh and en and falls b
   assert.ok(enAlert);
   assert.match(textOf(enAlert), /D:\\ has 18\.20 GB free, 40\.50 GB more needed\./);
   assert.doesNotMatch(textOf(enAlert), /[\u4e00-\u9fff]/);
+});
+
+test('Qwen4 download page uses strata-q4-lite shape engine gate instead of main engine gate (missing / too-old / satisfied)', () => {
+  const selectQwen4 = (ui, props) => {
+    let tree = ui.render(props);
+    const qwen4Btn = nodes(tree).find(node => node.type === 'button' && textOf(node).includes('Qwen4-35B-A3B'));
+    assert.ok(qwen4Btn, 'Qwen4 row must be rendered in catalog');
+    qwen4Btn.props.onClick();
+    return ui.render(props);
+  };
+
+  // Main engine is 0.1.73 (below 0.1.74), release is 0.2.27 (satisfies 0.2.26+).
+  const baseRuntime = {
+    installDir: runtimeFixture.installDir,
+    runtimeVersion: '0.1.73',
+    releaseVersion: '0.2.27',
+  };
+
+  // 1. Missing strata-q4-lite -> blocked with shape-engine-missing, never "更新 Strata".
+  for (const language of ['zh-CN', 'en']) {
+    const ui = makePageFixture();
+    const tree = selectQwen4(ui, { language, runtimeVersions: [{ ...baseRuntime, shapeEngineVersions: {} }] });
+    assert.equal(byTestId(tree, 'model-download-prepare-btn').props.disabled, true);
+    assert.equal(byTestId(tree, 'engine-gate-error'), undefined, 'main engine gate must not show for Qwen4');
+    const status = byTestId(tree, 'model-download-prepare-status');
+    assert.equal(status.props['data-reason'], 'shape-engine-missing');
+    const gateErr = byTestId(tree, 'shape-engine-gate-error');
+    assert.ok(gateErr, `${language}: shape-engine-gate-error must render`);
+    const errText = textOf(gateErr);
+    if (language === 'zh-CN') {
+      assert.match(errText, /尚未在本机找到 strata-q4-lite 引擎/);
+      assert.match(errText, /上游 Strata 应用或官方终端/);
+      assert.doesNotMatch(errText, /更新 Strata/);
+    } else {
+      assert.match(errText, /Could not find the strata-q4-lite engine/);
+      assert.match(errText, /upstream Strata app or official terminal/);
+      assert.doesNotMatch(errText, /Update Strata/);
+      assert.doesNotMatch(errText, /[\u4e00-\u9fff]/);
+      assert.doesNotMatch(textOf(status), /[\u4e00-\u9fff]/);
+    }
+  }
+
+  // 2. Installed strata-q4-lite 0.1.73 (too old) -> blocked with shape-engine-too-old, never "更新 Strata".
+  for (const language of ['zh-CN', 'en']) {
+    const ui = makePageFixture();
+    const tree = selectQwen4(ui, { language, runtimeVersions: [{ ...baseRuntime, shapeEngineVersions: { q4_lite: '0.1.73' } }] });
+    assert.equal(byTestId(tree, 'model-download-prepare-btn').props.disabled, true);
+    assert.equal(byTestId(tree, 'engine-gate-error'), undefined, 'main engine gate must not show for Qwen4');
+    const status = byTestId(tree, 'model-download-prepare-status');
+    assert.equal(status.props['data-reason'], 'shape-engine-too-old');
+    const gateErr = byTestId(tree, 'shape-engine-gate-error');
+    assert.ok(gateErr, `${language}: shape-engine-gate-error must render`);
+    const errText = textOf(gateErr);
+    if (language === 'zh-CN') {
+      assert.match(errText, /已安装的 strata-q4-lite 为 0\.1\.73，需要 0\.1\.74 或更新/);
+      assert.match(errText, /上游 Strata 应用或官方终端/);
+      assert.doesNotMatch(errText, /更新 Strata/);
+    } else {
+      assert.match(errText, /Installed strata-q4-lite is 0\.1\.73/);
+      assert.match(errText, /0\.1\.74/);
+      assert.doesNotMatch(errText, /Update Strata/);
+      assert.doesNotMatch(errText, /[\u4e00-\u9fff]/);
+      assert.doesNotMatch(textOf(status), /[\u4e00-\u9fff]/);
+    }
+  }
+
+  // 3. Installed strata-q4-lite 0.1.75.1 while main engine is still 0.1.73 -> NOT blocked, neutral variant warning.
+  for (const language of ['zh-CN', 'en']) {
+    const ui = makePageFixture();
+    const tree = selectQwen4(ui, { language, runtimeVersions: [{ ...baseRuntime, shapeEngineVersions: { q4_lite: '0.1.75.1' } }] });
+    assert.equal(byTestId(tree, 'model-download-prepare-btn').props.disabled, false, `${language}: prepare button must be enabled when strata-q4-lite 0.1.75.1 is installed`);
+    assert.equal(byTestId(tree, 'shape-engine-gate-error'), undefined);
+    assert.equal(byTestId(tree, 'engine-gate-error'), undefined);
+    assert.equal(byTestId(tree, 'model-download-prepare-status').props['data-reason'], 'ready');
+    const warning = byTestId(tree, 'model-download-variant-warning');
+    assert.ok(warning, `${language}: variant warning must render`);
+    const warnText = textOf(warning);
+    if (language === 'zh-CN') {
+      assert.match(warnText, /需要 shape 引擎 strata-q4-lite 0\.1\.74\+（已安装：0\.1\.75\.1）/);
+      assert.doesNotMatch(warnText, /需要引擎 0\.1\.74\+/);
+    } else {
+      assert.match(warnText, /Needs shape engine strata-q4-lite 0\.1\.74\+ \(installed: 0\.1\.75\.1\)/);
+      assert.doesNotMatch(warnText, /Needs engine 0\.1\.74\+/);
+      assert.doesNotMatch(warnText, /[\u4e00-\u9fff]/);
+    }
+  }
+});
+
+test('existingModelCopy provides bilingual shape engine messages without claiming Update Strata', () => {
+  const languages = loadTs('../../../../packages/core/src/languages.ts');
+  const { existingModelCopy } = loadTs('./existingModelCopy.ts', { '@strata-manager/core': languages });
+  const zh = existingModelCopy('zh-CN');
+  const en = existingModelCopy('en');
+
+  const zhMissing = zh.shapeEngineMissing('strata-q4-lite', 'Qwen4');
+  assert.match(zhMissing, /尚未在本机找到 strata-q4-lite 引擎/);
+  assert.doesNotMatch(zhMissing, /更新 Strata/);
+
+  const zhOld = zh.shapeEngineTooOld('strata-q4-lite', '0.1.73', '0.1.74');
+  assert.match(zhOld, /已安装的 strata-q4-lite 为 0\.1\.73，需要 0\.1\.74 或更新/);
+  assert.doesNotMatch(zhOld, /更新 Strata/);
+
+  const enMissing = en.shapeEngineMissing('strata-q4-lite', 'Qwen4');
+  assert.match(enMissing, /Could not find the strata-q4-lite engine/);
+  assert.doesNotMatch(enMissing, /Update Strata/);
+  assert.doesNotMatch(enMissing, /[\u4e00-\u9fff]/);
+
+  const enOld = en.shapeEngineTooOld('strata-q4-lite', '0.1.73', '0.1.74');
+  assert.match(enOld, /Installed strata-q4-lite is 0\.1\.73/);
+  assert.doesNotMatch(enOld, /Update Strata/);
+  assert.doesNotMatch(enOld, /[\u4e00-\u9fff]/);
+
+  // Non-shape engine copy stays untouched.
+  assert.match(zh.engine('0.1.45', '0.1.44'), /此模型需要引擎 0\.1\.45 或更新（当前：0\.1\.44）。请先更新 Strata。/);
+  assert.match(en.engine('0.1.45', '0.1.44'), /This model needs engine 0\.1\.45 or newer \(current: 0\.1\.44\)\. Update Strata first\./);
 });

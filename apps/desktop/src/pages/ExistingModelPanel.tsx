@@ -14,6 +14,8 @@ export interface ExistingModelPanelProps {
   runtime?: ServiceProfile;
   /** Detected engine version of `runtime`, for the minEngine gate. */
   runtimeVersion?: string;
+  /** Installed shape engine versions keyed by shape name (e.g. `q4_lite`), for shape-engine families. */
+  shapeEngineVersions?: Record<string, string>;
   /** When false, the installed engine package has no `strata-vision`. */
   hasVisionReader?: boolean;
   busy: boolean;
@@ -38,7 +40,7 @@ const gb = (bytes: number, language: string) => (bytes / 1e9).toLocaleString(lan
 const separatorOf = (path: string) => path.includes('\\') ? '\\' : '/';
 
 /** 「使用已有模型」 (#75): one flow for the wizard's model step and the Models page. */
-export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion, hasVisionReader, busy, options, windows, compact, initialPath, initialGroupId, onChooseDirectory, onChooseFile, onSetup, onOrcaImport, onStarted }: ExistingModelPanelProps) {
+export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion, shapeEngineVersions, hasVisionReader, busy, options, windows, compact, initialPath, initialGroupId, onChooseDirectory, onChooseFile, onSetup, onOrcaImport, onStarted }: ExistingModelPanelProps) {
   const zh = language === 'zh-CN';
   const t = existingModelCopy(language);
   const [path, setPath] = useState(initialPath ?? '');
@@ -79,8 +81,13 @@ export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion,
   const request: LocalModelRequest = { ggufDirectory: directory, ...(mtpPath && !noMtp ? { mtpPath } : {}) };
   const mtpProblem = mtpPath && !noMtp ? (mtp.isError ? core.normalizeError(mtp.error).message : mtp.data?.problems[0]) : undefined;
   const mtpReady = noMtp || !mtpPath || (!!mtp.data && !mtp.data.problems.length);
-  const engineGate = group?.family && group.quant && action === 'setup' ? (core.catalogQuantEngineGate(group.family, group.quant, runtimeVersion) ?? core.catalogEngineGate(group.family, runtimeVersion)) : null;
+  const catalogEntry = group?.family ? core.MODEL_CATALOG.find(entry => entry.family === group.family) : undefined;
+  const shapeEngineVersion = catalogEntry?.shapeEngine ? shapeEngineVersions?.[catalogEntry.shapeEngine.shape] : undefined;
+  const shapeEngineGate = catalogEntry?.shapeEngine && group?.family && group.quant && action === 'setup' ? core.catalogShapeEngineGate(group.family, group.quant, shapeEngineVersion) : null;
+  const shapeEngineBlocked = !!shapeEngineGate && !shapeEngineGate.ok;
+  const engineGate = !catalogEntry?.shapeEngine && group?.family && group.quant && action === 'setup' ? (core.catalogQuantEngineGate(group.family, group.quant, runtimeVersion) ?? core.catalogEngineGate(group.family, runtimeVersion)) : null;
   const engineBlocked = !!engineGate && !engineGate.ok;
+  const anyEngineBlocked = shapeEngineBlocked || engineBlocked;
   const checkEnabled = desktop && !!runtime?.installDir && !!group && action !== 'blocked' && mtpReady && !mtp.isFetching;
   const disk = useQuery({
     queryKey: ['local-model-disk', runtime?.id, runtime?.installDir, group?.id, directory, request.mtpPath, images],
@@ -97,7 +104,7 @@ export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion,
   const checkError = orca ? orcaPlan.error : disk.error;
   const diskReason = core.setupDiskReasonText(disk.data, zh);
   const checkProblems = orca ? orcaPlan.data?.problems ?? [] : disk.data && disk.data.status !== 'ready' && diskReason ? [diskReason] : [];
-  const ready = !!group && action !== 'blocked' && !engineBlocked && mtpReady && !previousPending && !checkPending && !checkError && (orca ? orcaPlan.data?.status === 'ready' : disk.data?.status === 'ready');
+  const ready = !!group && action !== 'blocked' && !anyEngineBlocked && mtpReady && !previousPending && !checkPending && !checkError && (orca ? orcaPlan.data?.status === 'ready' : disk.data?.status === 'ready');
   // A renamed copy's own folder, or the data folder an NVFP4 pack sits in: the command shows that --data-dir.
   const apart = core.localModelInstalledApart(group) || group?.family === 'nvfp4';
   const command = group && action !== 'blocked' && directory ? core.localModelCommand(group, request, noMtp ? undefined : mtp.data, orca ? core.ORCA_CONTEXT : context, windows, orca ? undefined : images, apart ? disk.data?.dataDirectory : undefined) : '';
@@ -206,7 +213,8 @@ export function ExistingModelPanel({ language, desktop, runtime, runtimeVersion,
       </details>}
       {!runtime?.installDir ? <p className="existing-model-note" role="alert" data-testid="existing-model-need-runtime">{t.needRuntime}</p> : <div className="existing-model-sec existing-model-checks" data-testid="existing-model-checks">
         <span className="existing-model-label">{t.checks}</span>
-        {engineBlocked && <p role="alert" className="existing-model-error">{t.engine(engineGate!.minEngine ?? '', runtimeVersion ?? '—')}</p>}
+        {shapeEngineBlocked && shapeEngineGate && !shapeEngineGate.ok && <p role="alert" className="existing-model-error" data-testid="existing-model-shape-engine-error">{shapeEngineGate.reason === 'too-old' ? t.shapeEngineTooOld(shapeEngineGate.label, shapeEngineGate.currentVersion ?? (zh ? '未知' : 'unknown'), shapeEngineGate.minEngine) : t.shapeEngineMissing(shapeEngineGate.label, group?.family === 'qwen4' ? 'Qwen4' : (catalogEntry?.name ?? group?.family ?? ''))}</p>}
+        {engineBlocked && <p role="alert" className="existing-model-error" data-testid="existing-model-engine-error">{t.engine(engineGate!.minEngine ?? '', runtimeVersion ?? '—')}</p>}
         {checkPending ? <p className="existing-model-note">{t.checking}</p> : checkError ? <p role="alert" className="existing-model-error">{core.normalizeError(checkError).message}</p> : diskReport && <dl>
           <div className={`is-${diskReport.status === 'ready' ? 'ok' : 'bad'}`}><dt>{t.disk}</dt><dd><span>{diskReport.status === 'ready' ? ((diskReport.additionalBytesEstimate ?? 0) > 0 ? t.diskNeed(gb(diskReport.additionalBytesEstimate ?? 0, language)) : t.diskReady) : diskReport.status === 'insufficient' ? t.diskLow : t.diskUnknown}</span><code title={diskReport.dataDirectory}>{diskReport.dataDirectory}</code></dd></div>
         </dl>}

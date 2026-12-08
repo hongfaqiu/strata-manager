@@ -10,7 +10,7 @@ export interface ExistingModelCopy {
   renamedApart: string; mtpLinked: string;
   mtpTitle: string; mtpHint: string; mtpAuto: string; mtpChosen: string; mtpChoose: string; mtpClear: string; mtpNone: string; mtpChecking: string; mtpFound: (gb: string) => string; mtpMapped: string; mtpSetupMap: (dir: string) => string; mtpOrcaMap: string;
   context: string; orcaContext: string; images: string; imagesKept: string; textOnly: string; checks: string; checking: string; disk: string; diskReady: string; diskNeed: (gb: string) => string; diskUnknown: string; diskLow: string;
-  engine: (min: string, current: string) => string; command: string; commandHint: string; start: string; starting: string; footnote: string; orcaFootnote: string;
+  engine: (min: string, current: string) => string; shapeEngineTooOld: (label: string, current: string, min: string) => string; shapeEngineMissing: (label: string, model: string) => string; command: string; commandHint: string; start: string; starting: string; footnote: string; orcaFootnote: string;
   needRuntime: string; needDesktop: string; chooseVariant: string; started: string;
 }
 
@@ -31,6 +31,8 @@ const zh: ExistingModelCopy = {
   context: '上下文长度', orcaContext: '上下文固定为 32K（ORCA.md）', images: '图像支持', imagesKept: '沿用当前配置', textOnly: '此模型只支持文本',
   checks: '使用前检查', checking: '正在检查…', disk: '磁盘', diskReady: '空间足够（模型权重不再下载）', diskNeed: gb => `还需约 ${gb} GB（打包、MTP、运行环境）`, diskUnknown: '磁盘空间尚未核验', diskLow: '磁盘空间不足',
   engine: (min, current) => `此模型需要引擎 ${min} 或更新（当前：${current}）。请先更新 Strata。`,
+  shapeEngineTooOld: (label, current, min) => `已安装的 ${label} 为 ${current}，需要 ${min} 或更新；请在上游 Strata 应用或官方终端更新该引擎后重试。`,
+  shapeEngineMissing: (label, model) => `尚未在本机找到 ${label} 引擎；请先在上游 Strata 应用或官方终端安装或启动一次 ${model}（会下载该引擎），再回到 Manager 重试。`,
   command: '等效命令', commandHint: 'Manager 会以这些参数运行官方安装器（另加 --yes --setup --no-start）。',
   start: '使用已有模型', starting: '正在检查并提交…', footnote: '检查 → 打包 → 生成配置，完成后在“我的模型”启用。原文件不会被移动或修改。',
   orcaFootnote: '按 ORCA.md 打包并生成 strata-orca-iq3_xxs.json；仅文本，原文件不会被移动或修改。',
@@ -54,6 +56,8 @@ const en: ExistingModelCopy = {
   context: 'Context length', orcaContext: 'Context is fixed at 32K (ORCA.md)', images: 'Image support', imagesKept: 'Kept from the current configuration', textOnly: 'This model is text only',
   checks: 'Checks', checking: 'Checking…', disk: 'Disk', diskReady: 'Enough space (weights are not downloaded again)', diskNeed: gb => `About ${gb} GB more needed (pack, MTP, runtime)`, diskUnknown: 'Disk space is unverified', diskLow: 'Insufficient disk space',
   engine: (min, current) => `This model needs engine ${min} or newer (current: ${current}). Update Strata first.`,
+  shapeEngineTooOld: (label, current, min) => `Installed ${label} is ${current}, which is older than the required ${min}; update this engine in the upstream Strata app or official terminal and retry.`,
+  shapeEngineMissing: (label, model) => `Could not find the ${label} engine on this machine; install or launch ${model} once in the upstream Strata app or official terminal (which downloads this engine), then return to Manager and retry.`,
   command: 'Equivalent command', commandHint: 'Manager runs the official installer with these arguments (plus --yes --setup --no-start).',
   start: 'Use existing model', starting: 'Checking and submitting…', footnote: 'Check → pack → create configuration. Enable it from My models when ready. Your files are never moved or changed.',
   orcaFootnote: 'Packed per ORCA.md into strata-orca-iq3_xxs.json; text only. Your files are never moved or changed.',
