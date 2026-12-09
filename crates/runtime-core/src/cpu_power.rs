@@ -485,20 +485,20 @@ mod tests {
     use super::*;
     use std::fs;
 
+    // RAPL fixtures use the Linux directory layout (`intel-rapl:0`), and Windows rejects
+    // those names (`:` is not a legal path character), so the file-system-driven tests are
+    // Unix-only. The cross-platform logic (watt math, merging, wrapping) is still tested
+    // everywhere.
+    #[cfg(unix)]
     fn write_files(root: &Path, files: &[(&str, &str)]) {
         for (rel, content) in files {
             let path = root.join(rel);
-            // `rel` may point at the root itself (empty parent), which Windows
-            // rejects with NotADirectory; only create a parent when there is one.
-            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs::create_dir_all(parent)
-                    .unwrap_or_else(|e| panic!("create_dir_all({}) failed: {e}", parent.display()));
-            }
-            fs::write(&path, content)
-                .unwrap_or_else(|e| panic!("write({}) failed: {e}", path.display()));
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, content).unwrap();
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn reads_top_level_rapl_packages_and_ignores_subzones_mmio_and_psys() {
         let dir = tempfile::tempdir().unwrap();
@@ -533,6 +533,7 @@ mod tests {
         assert_eq!(zones[1].energy_uj, 200_000_000);
     }
 
+    #[cfg(unix)]
     #[test]
     fn computes_watts_from_delta_energy_over_delta_time() {
         let dir = tempfile::tempdir().unwrap();
@@ -560,6 +561,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn handles_rapl_counter_wrap_around_with_max_energy_range() {
         let max = 1_000_000_000_u64; // 1000 J counter range
@@ -597,6 +599,7 @@ mod tests {
         );
     }
 
+    #[cfg(unix)]
     #[test]
     fn rejects_zero_dt_and_missing_rapl_directory() {
         let dir = tempfile::tempdir().unwrap();
@@ -646,6 +649,7 @@ mod tests {
         }
     }
 
+    #[cfg(unix)]
     #[test]
     fn sampler_sums_multi_socket_packages_and_caches_within_interval() {
         let dir = tempfile::tempdir().unwrap();
