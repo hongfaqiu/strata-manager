@@ -13,7 +13,7 @@ export function monitorValues(metric?: MetricSnapshot, loaded = false, live = tr
     generation: throughput && (!live || metric.state === 'generating') ? number(metric.decodeTokS) : null,
     prefill: throughput && (!live || ['reading', 'prefill'].includes(metric.state)) ? number(metric.prefillTokS) : null,
     gpu: number(metric?.gpuUtil, 100), vram: gib(metric?.gpuMemoryUsed), cpu: number(metric?.cpuUtil, 100), ram: gib(metric?.ramUsed),
-    temperature: number(metric?.gpuTemperature), power: number(metric?.gpuPower), running: number(metric?.running), queued: number(metric?.queued),
+    temperature: number(metric?.gpuTemperature), power: number(metric?.gpuPower), totalPower: number(metric?.totalPower), running: number(metric?.running), queued: number(metric?.queued),
     // This is one completed request, not a live hardware series.
     cache: !live && loaded && number(metric?.cacheHitRate, 1) !== null ? metric!.cacheHitRate! * 100 : null,
   };

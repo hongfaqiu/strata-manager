@@ -6,11 +6,19 @@ export interface MetricSnapshot {
   state: string; model: string;
   decodeTokS: number | null; prefillTokS: number | null;
   gpuUtil: number | null; gpuMemoryUsed: number | null; gpuMemoryTotal: number | null;
-  gpuTemperature: number | null; gpuPower: number | null; cpuUtil: number | null;
+  gpuTemperature: number | null; gpuPower: number | null;
+  cpuPower: number | null; totalPower: number | null; totalPowerNote: string | null;
+  cpuUtil: number | null;
   ramUsed: number | null; ramTotal: number | null; queued: number | null; running: number | null;
   cacheHitRate: number | null; requests: JsonObject[]; history: Record<string, (number | null)[]>; raw: JsonObject;
 }
 const number = (value: unknown): number | null => typeof value === 'number' && Number.isFinite(value) ? value : null;
+const nonNegative = (value: unknown): number | null => {
+  const n = number(value);
+  return n !== null && n >= 0 ? n : null;
+};
+const nonEmptyString = (value: unknown): string | null =>
+  typeof value === 'string' && value.trim() ? value.trim() : null;
 
 /** Loading keeps health.loaded false until READY; it must not hide the in-flight transition. */
 export function modelTelemetry(metric: MetricSnapshot | undefined, loaded?: boolean): MetricSnapshot | undefined {
@@ -51,7 +59,9 @@ export function normalizeMetrics(value: unknown): MetricSnapshot {
     state, model: typeof engine.model === 'string' ? engine.model : '',
     decodeTokS: state === 'generating' ? number(live.tok_s) : number(last?.decode_tok_s), prefillTokS,
     gpuUtil: gpuMetric('gpu_util', 'util', 'mean'), gpuMemoryUsed: gpuMetric('gpu_mem_used', 'mem_used', 'sum'), gpuMemoryTotal: gpuMetric('gpu_mem_total', 'mem_total', 'sum'),
-    gpuTemperature: gpuMetric('gpu_temp', 'temp', 'max'), gpuPower: gpuMetric('gpu_power', 'power', 'sum'), cpuUtil: number(hw.cpu),
+    gpuTemperature: gpuMetric('gpu_temp', 'temp', 'max'), gpuPower: gpuMetric('gpu_power', 'power', 'sum'),
+    cpuPower: nonNegative(hw.cpu_power), totalPower: nonNegative(hw.total_power), totalPowerNote: nonEmptyString(hw.total_power_note),
+    cpuUtil: number(hw.cpu),
     ramUsed: number(hw.ram_used), ramTotal: number(hw.ram_total), queued: number(live.queued), running: number(live.running),
     cacheHitRate: number(last?.hit_rate), requests, history, raw,
   };
@@ -73,6 +83,31 @@ export function gpuTelemetryDetails(value: unknown): GpuTelemetryDetails {
 export function gpuFieldUnavailable(details: GpuTelemetryDetails, zh: boolean): string {
   if (!details.source) return '';
   return zh ? 'AMD 驱动未提供此项' : 'not reported by the AMD driver';
+}
+
+const TOTAL_POWER_NOTE_EN: Record<string, string> = {
+  '此平台无免权限 CPU 功耗接口': 'No unprivileged CPU power API on this platform',
+  'CPU 功耗不可读（Linux 需放行 RAPL 计数器）': 'CPU power unreadable (Linux requires readable RAPL counters)',
+  '未检测到 Linux RAPL CPU 功耗计数器': 'No Linux RAPL CPU power counters detected',
+  'CPU 功耗采样中（等待下一次采样）': 'Sampling CPU power (waiting for next sample)',
+  'CPU 功耗计数器读数无效': 'Invalid CPU power counter reading',
+  '缺少 GPU 功耗，无法计算整机功率': 'GPU power missing; cannot compute total power',
+  '整机功率 = GPU + CPU（Linux RAPL）': 'Total power = GPU + CPU (Linux RAPL)',
+  '整机功率 = GPU + CPU': 'Total power = GPU + CPU',
+};
+
+/** Localize standard manager total-power notes for English UI while keeping custom notes verbatim. */
+export function localizeTotalPowerNote(note: string | null | undefined, zh: boolean): string | null {
+  const trimmed = typeof note === 'string' && note.trim() ? note.trim() : null;
+  if (!trimmed || zh) return trimmed;
+  if (TOTAL_POWER_NOTE_EN[trimmed]) return TOTAL_POWER_NOTE_EN[trimmed];
+  const combinedPrefix = '缺少 GPU 功耗，且';
+  if (trimmed.startsWith(combinedPrefix)) {
+    const rest = trimmed.slice(combinedPrefix.length);
+    const translated = TOTAL_POWER_NOTE_EN[rest] ?? rest;
+    return `GPU power missing; ${translated}`;
+  }
+  return trimmed;
 }
 
 /** Per-request decode rates of the slots generating right now ("parallel" / --batch); live.tok_s is their sum upstream. */

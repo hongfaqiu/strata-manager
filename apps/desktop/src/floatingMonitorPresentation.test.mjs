@@ -20,7 +20,7 @@ test('zero remains measurable and unknown values stay unknown', () => {
 });
 
 test('bounded metric values fit their stable character budgets across scale boundaries', () => {
-  const budgets = { generation: 6, prefill: 6, gpu: 3, vram: 5, cpu: 3, ram: 5, temperature: 3, power: 4, running: 4, queued: 4, cache: 3 };
+  const budgets = { generation: 6, prefill: 6, gpu: 3, vram: 5, cpu: 3, ram: 5, temperature: 3, power: 4, totalPower: 4, running: 4, queued: 4, cache: 3 };
   for (const [metric, budget] of Object.entries(budgets)) {
     const values = ['gpu', 'cpu', 'cache'].includes(metric) ? [0, 9.9, 99.9, 100]
       : [0, 9.9, 99.9, 999, 999.9, 999.95, 1000, 1280, 999900, 999950, 1000000, 999900000, 1300000000, 1000000000000];
