@@ -72,6 +72,7 @@ a, button, summary { -webkit-tap-highlight-color: transparent; }
 .doc-navigation nav { display: grid; gap: 4px; margin-top: 16px; }
 .doc-navigation a { display: block; padding: 10px 12px; border-radius: 6px; color: var(--muted); font-size: 14px; font-weight: 450; line-height: 1.65; text-decoration: none; overflow-wrap: anywhere; transition: color .18s, background .18s; }
 .doc-navigation a:hover { background: var(--raised); color: var(--text); }
+.doc-nav-group { margin: 18px 0 6px; padding: 12px 12px 0; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; font-weight: 600; letter-spacing: .04em; text-transform: uppercase; }
 .doc-navigation [aria-current="page"] { background: var(--raised); color: var(--text); font-weight: 600; }
 .doc-main { width: 100%; min-width: 0; max-width: 920px; }
 .doc-meta { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px 24px; color: var(--muted); font-size: 13px; line-height: 1.8; overflow-wrap: anywhere; }

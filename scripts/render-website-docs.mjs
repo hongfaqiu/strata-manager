@@ -31,6 +31,8 @@ export const documents = [
   { source: 'CHANGELOG.md', page: 'docs/changelog.en.html', lang: 'en', key: 'changelog', label: 'Changelog', changelog: true },
   { source: 'docs/TROUBLESHOOTING.md', page: 'docs/troubleshooting.html', lang: 'zh', key: 'troubleshooting', label: '故障排查' },
   { source: 'docs/TROUBLESHOOTING.en.md', page: 'docs/troubleshooting.en.html', lang: 'en', key: 'troubleshooting', label: 'Troubleshooting' },
+  { source: 'docs/COMMUNITY_GFX906.md', page: 'docs/community-gfx906.html', lang: 'zh', key: 'community', label: '社区设备指南' },
+  { source: 'docs/COMMUNITY_GFX906.en.md', page: 'docs/community-gfx906.en.html', lang: 'en', key: 'community', label: 'Community device guide' },
   { source: 'docs/ARENA_PRIVACY.md', page: 'docs/arena-privacy.html', lang: 'zh', key: 'arena-privacy', label: '排行榜隐私说明' },
   { source: 'docs/ARENA_PRIVACY.en.md', page: 'docs/arena-privacy.en.html', lang: 'en', key: 'arena-privacy', label: 'Leaderboard privacy' },
   { source: 'THIRD_PARTY_NOTICES.md', page: 'docs/third-party-notices.html', lang: 'zh', key: 'notices', label: '第三方声明', languageLabel: '中文 / English 许可原文' },
@@ -174,20 +176,29 @@ function renderDocument(entry, markdown) {
     ? `${title}: Strata Manager guides for Niko1221/Strata local LLM inference, model management, services and monitoring.`
     : `${title}：Strata Manager 文档，帮助安装使用 Niko1221/Strata 本地大模型推理引擎，管理模型、服务与监控。`;
   const home = `../${homePage(entry.lang)}`;
+  // Each navigation entry may carry a category; categories are rendered as separate groups so
+  // community material never sits inside the official install / quick-start sequence.
   const navItems = [
-    ['index', '文档中心', 'Documentation'],
-    ['guide', '使用指南', 'User guide'],
-    ['download', '下载与体验', 'Download and try'],
-    ['changelog', '更新日志', 'Changelog'],
-    ['troubleshooting', '故障排查', 'Troubleshooting'],
-    ['arena-privacy', '排行榜隐私说明', 'Leaderboard privacy'],
-    ['notices', '第三方声明（中文及许可原文）', 'Third-party notices (Chinese / license originals)'],
-    ['license', 'MIT 许可（英文原文）', 'MIT license (English original)'],
-    ['outfit', 'Outfit 字体许可（英文原文）', 'Outfit font license (English original)'],
-  ].map(([key, zh, english]) => {
+    { key: 'index', zh: '文档中心', en: 'Documentation' },
+    { key: 'guide', zh: '使用指南', en: 'User guide' },
+    { key: 'download', zh: '下载与体验', en: 'Download and try' },
+    { key: 'changelog', zh: '更新日志', en: 'Changelog' },
+    { key: 'troubleshooting', zh: '故障排查', en: 'Troubleshooting' },
+    { key: 'community', zh: '社区设备指南', en: 'Community device guides', category: { zh: '社区内容', en: 'Community' } },
+    { key: 'arena-privacy', zh: '排行榜隐私说明', en: 'Leaderboard privacy' },
+    { key: 'notices', zh: '第三方声明（中文及许可原文）', en: 'Third-party notices (Chinese / license originals)' },
+    { key: 'license', zh: 'MIT 许可（英文原文）', en: 'MIT license (English original)' },
+    { key: 'outfit', zh: 'Outfit 字体许可（英文原文）', en: 'Outfit font license (English original)' },
+  ].map(({ key, zh, en: english, category }) => {
     const target = documents.find((item) => item.key === key && item.lang === entry.lang) || documents.find((item) => item.key === key);
-    return `<a href="${relativePage(entry.page, target.page)}"${target.page === entry.page ? ' aria-current="page"' : ''}>${escape(en ? english : zh)}</a>`;
-  }).join('\n');
+    const link = `<a href="${relativePage(entry.page, target.page)}"${target.page === entry.page ? ' aria-current="page"' : ''}>${escape(en ? english : zh)}</a>`;
+    return category ? { group: escape(en ? category.en : category.zh), link } : { link };
+  });
+  let navGroups = '';
+  for (const item of navItems) {
+    if (item.group) navGroups += `${navGroups ? '\n' : ''}<p class="doc-nav-group">${item.group}</p>\n${item.link}`;
+    else navGroups += `${navGroups ? '\n' : ''}${item.link}`;
+  }
   const toc = content.headings.filter((heading) => heading.depth > 1 && heading.depth < 4).map((heading) => `<a class="toc-depth-${heading.depth}" href="#${escape(heading.id)}">${escape(heading.text)}</a>`).join('\n');
   const langLink = alternate
     ? `<a class="header-action" href="${relativePage(entry.page, alternate.page)}" hreflang="${alternate.lang === 'zh' ? 'zh-CN' : 'en'}" lang="${alternate.lang === 'zh' ? 'zh-CN' : 'en'}">${en ? '简体中文' : 'English'}</a>`
@@ -220,7 +231,7 @@ function renderDocument(entry, markdown) {
   </header>
   <div class="doc-layout">
     <aside class="doc-sidebar">
-      <details class="doc-navigation" open><summary>${chrome.index}</summary><nav aria-label="${chrome.nav}">${navItems}</nav></details>
+      <details class="doc-navigation" open><summary>${chrome.index}</summary><nav aria-label="${chrome.nav}">${navGroups}</nav></details>
     </aside>
     <main id="content" class="doc-main">
       <div class="doc-meta"><span>${chrome.source}：<code>${escape(entry.source)}</code></span><a href="${repository + encodePath(entry.source)}">${chrome.original}</a></div>

@@ -22,6 +22,14 @@ Strata Manager is a desktop workspace for local inference with Strata. It brings
 | Understand background services, health, tuning and updates | [Complete user guide](USER_GUIDE.en.md) |
 | Resolve preparation, connection or update problems | [Troubleshooting and feedback](TROUBLESHOOTING.en.md) |
 
+## Community device guides
+
+| Hardware and scenario | Read |
+| --- | --- |
+| Dual MI50 (gfx906) running Qwen4-35B-A3B on Ubuntu (ROCm 6.0.2 container) with Manager | [Community device guide: dual MI50 (gfx906)](COMMUNITY_GFX906.en.md) |
+
+Community pages are written by users, not verified by the project and not official support. They are an index and summary only; follow the original author's repository for the actual steps.
+
 ## Supported scope
 
 - Manage Strata centrally on this computer and list discovered supported models and configurations directly. Existing weights stay in place; releasing memory does not delete them.
