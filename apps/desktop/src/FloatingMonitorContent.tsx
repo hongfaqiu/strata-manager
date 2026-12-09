@@ -1,7 +1,7 @@
 import type { AppLanguage } from '@strata-manager/core';
 import { useEffect, useId, useRef, useState, type CSSProperties, type PointerEvent } from 'react';
 import { GripVertical } from 'lucide-react';
-import { FLOATING_MONITOR_DISPLAY_UNITS, FLOATING_MONITOR_METRICS, FLOATING_MONITOR_PALETTES, FLOATING_MONITOR_SHORT_LABELS, FLOATING_MONITOR_VALUE_CHARACTERS, floatingMonitorDimensions, normalizeFloatingMonitorPreferences, reorderFloatingMonitorMetrics, type FloatingMonitorMetric, type FloatingMonitorPreferences, type MetricSnapshot } from '@strata-manager/core';
+import { FLOATING_MONITOR_DISPLAY_UNITS, FLOATING_MONITOR_METRICS, FLOATING_MONITOR_PALETTES, FLOATING_MONITOR_SHORT_LABELS, FLOATING_MONITOR_VALUE_CHARACTERS, floatingMonitorDimensions, localizeTotalPowerNote, normalizeFloatingMonitorPreferences, reorderFloatingMonitorMetrics, type FloatingMonitorMetric, type FloatingMonitorPreferences, type MetricSnapshot } from '@strata-manager/core';
 
 import { monitorValues, type MonitorPoint } from './floatingMonitorHistory';
 import { formatFloatingMonitorValue } from './floatingMonitorPresentation';
@@ -146,9 +146,11 @@ export function FloatingMonitorContent({ preferences, language, metric, history,
         const graph = telemetrySparkline(history.map(point => ({ at: point.at, decode: point.values[id], prefill: null, gpu: null })), 'decode', ['gpu', 'cpu'].includes(id) ? 100 : undefined);
         const isDragging = dragView?.metric === id;
         const insertion = dragView?.targetMetric === id ? dragView.edge : undefined;
+        const unavailableNote = id === 'totalPower' && number === null ? localizeTotalPowerNote(metric?.totalPowerNote, zh) : null;
+        const tooltip = `${fullLabel}: ${formatted.fullText}${definition.unit ? ` ${definition.unit}` : ''}${unavailableNote ? ` (${unavailableNote})` : ''}`;
         return <div key={id} className="floating-monitor-cell" data-metric={id} data-dragging={isDragging || undefined} data-insert={insertion}
           style={{ '--metric-light': FLOATING_MONITOR_PALETTES.light[id], '--metric-dark': FLOATING_MONITOR_PALETTES.dark[id], '--metric-custom': value.metricColors[id] } as CSSProperties}
-          title={`${fullLabel}: ${formatted.fullText}${definition.unit ? ` ${definition.unit}` : ''}`}
+          title={tooltip}
           role={onReorder ? 'listitem' : 'group'} tabIndex={onReorder ? 0 : undefined}
           aria-label={`${fullLabel}: ${formatted.fullText} ${definition.unit}`}
           aria-posinset={onReorder ? index + 1 : undefined} aria-setsize={onReorder ? value.metrics.length : undefined}

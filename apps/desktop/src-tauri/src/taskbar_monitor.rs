@@ -29,7 +29,7 @@ pub(crate) mod widget;
 #[cfg(any(windows, test))]
 pub(crate) const MAX_FRAME: usize = 16 * 1024;
 #[cfg(any(windows, test))]
-pub(crate) const METRICS: [&str; 11] = [
+pub(crate) const METRICS: [&str; 12] = [
     "generation",
     "prefill",
     "gpu",
@@ -41,6 +41,7 @@ pub(crate) const METRICS: [&str; 11] = [
     "running",
     "queued",
     "cache",
+    "totalPower",
 ];
 
 #[cfg(any(windows, test))]
@@ -153,7 +154,7 @@ pub(crate) struct SampleIdentity {
 #[serde(deny_unknown_fields)]
 pub(crate) struct Sample {
     pub state: String,
-    pub values: [Option<f64>; 11],
+    pub values: [Option<f64>; 12],
     pub identity: SampleIdentity,
     pub sampled_at: u64,
     /// Status accent of the taskbar widget.
@@ -230,7 +231,7 @@ pub(crate) fn sample(snapshot: &Value) -> Sample {
     let english =
         crate::system_locale::uses_english_fallback(snapshot["settings"]["language"].as_str());
     let t = |cn, en| if english { en } else { cn };
-    let mut values = [None; 11];
+    let mut values = [None; 12];
     let transition = if snapshot["phase"] == "online" {
         match live["state"].as_str() {
             Some("loading") => Some(t("正在载入模型", "Loading model")),
@@ -313,6 +314,7 @@ pub(crate) fn sample(snapshot: &Value) -> Sample {
         values[10] = number(&last["hit_rate"])
             .filter(|v| *v <= 1.0)
             .map(|v| v * 100.0);
+        values[11] = number(&hw["total_power"]);
     }
     // System CPU is filled even when the official service is stopped or no
     // model is loaded. A missing reading stays None (unknown), including a
@@ -352,7 +354,7 @@ pub(crate) fn sample(snapshot: &Value) -> Sample {
 #[derive(Default)]
 pub(crate) struct SampleHistory {
     pub current: Sample,
-    pub points: VecDeque<[Option<f64>; 11]>,
+    pub points: VecDeque<[Option<f64>; 12]>,
     last_timestamp: u64,
 }
 
@@ -400,7 +402,7 @@ impl SampleHistory {
     }
 
     fn clear_stale(&mut self, english: bool) {
-        self.current.values = [None; 11];
+        self.current.values = [None; 12];
         self.current.vram_total = None;
         self.current.context_used = None;
         self.current.context_total = None;
@@ -1626,7 +1628,7 @@ mod tests {
     fn stopped_or_unloaded_never_reuses_numeric_values() {
         for phase in ["stopped", "unavailable", "none", "online"] {
             let value = json!({"phase":phase,"health":{"loaded":false},"metrics":{"live":{"state":"generating","tok_s":90},"hardware":{"cpu":99}}});
-            let mut values = [None; 11];
+            let mut values = [None; 12];
             values[4] = Some(99.0);
             assert_eq!(sample(&value).values, values);
         }
@@ -1644,7 +1646,7 @@ mod tests {
                     localized["settings"] = json!({"language":language});
                     let current = sample(&localized);
                     assert_eq!(current.state, label);
-                    let mut values = [None; 11];
+                    let mut values = [None; 12];
                     values[4] = Some(99.0);
                     assert_eq!(current.values, values);
                 }
@@ -1653,7 +1655,7 @@ mod tests {
                     stale["phase"] = json!(phase);
                     let current = sample(&stale);
                     assert_ne!(current.state, chinese);
-                    let mut values = [None; 11];
+                    let mut values = [None; 12];
                     values[4] = Some(99.0);
                     assert_eq!(current.values, values);
                 }
@@ -1775,7 +1777,7 @@ mod tests {
                 .metric_colors
                 .insert(metric.into(), "#123abc".into());
         }
-        assert_eq!(preferences.metric_colors.len(), 11);
+        assert_eq!(preferences.metric_colors.len(), METRICS.len());
         assert!(preferences.valid());
         preferences
             .metric_colors
@@ -2013,10 +2015,10 @@ mod tests {
         assert!(!timeline.accept(fixture_sample(999), 2000, false));
         assert_eq!(timeline.points.len(), 1);
         assert!(timeline.expire(7001, true));
-        assert_eq!(timeline.current.values, [None; 11]);
+        assert_eq!(timeline.current.values, [None; 12]);
         assert!(timeline.points.is_empty());
         timeline.accept(initial, 7002, true);
-        assert_eq!(timeline.current.values, [None; 11]);
+        assert_eq!(timeline.current.values, [None; 12]);
         assert_eq!(timeline.current.state, "Sample expired");
         assert!(timeline.accept(fixture_sample(7003), 7003, false));
         assert_eq!(timeline.points.len(), 1);
@@ -2030,14 +2032,14 @@ mod tests {
         assert_eq!(timeline.current.values[10], Some(50.));
         assert_eq!(timeline.points[0][10], None);
         current.state = "未启动".into();
-        current.values = [None; 11];
+        current.values = [None; 12];
         timeline.accept(current, 1000, false);
         assert_eq!(timeline.current.state, "未启动");
-        assert_eq!(timeline.current.values, [None; 11]);
+        assert_eq!(timeline.current.values, [None; 12]);
         assert!(timeline.points.is_empty());
         // Replaying a duplicate online frame cannot resurrect cleared values.
         assert!(!timeline.accept(fixture_sample(1000), 1001, false));
-        assert_eq!(timeline.current.values, [None; 11]);
+        assert_eq!(timeline.current.values, [None; 12]);
     }
 
     #[test]
@@ -2045,7 +2047,7 @@ mod tests {
         for (timestamp, now) in [(0, 1000), (1, 10000), (10000, 1000)] {
             let mut timeline = SampleHistory::default();
             timeline.accept(fixture_sample(timestamp), now, false);
-            assert_eq!(timeline.current.values, [None; 11]);
+            assert_eq!(timeline.current.values, [None; 12]);
             assert!(timeline.points.is_empty());
         }
         let mut timeline = SampleHistory::default();

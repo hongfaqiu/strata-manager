@@ -95,6 +95,7 @@ fn metric_cell_width(metric: &str, style: &CellStyle) -> f64 {
         "ram" => (5.0, "内存", "RAM", "GiB"),
         "temperature" => (3.0, "温度", "Temp", "°C"),
         "power" => (4.0, "功耗", "Power", "W"),
+        "totalPower" => (4.0, "整机", "Total", "W"),
         "running" => (4.0, "运行", "Run", ""),
         "queued" => (4.0, "排队", "Queue", ""),
         "cache" => (3.0, "缓存", "Cache", "%"),
@@ -166,6 +167,7 @@ fn initial_size(settings: Option<&Value>) -> (f64, f64) {
                 | "ram"
                 | "temperature"
                 | "power"
+                | "totalPower"
                 | "running"
                 | "queued"
                 | "cache"
