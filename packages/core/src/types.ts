@@ -29,6 +29,8 @@ export interface LocalCandidate {
   runtimeVersion?: string;
   /** Strata release the folder was installed from (v0.2.2), when it records one. */
   releaseVersion?: string;
+  /** Installed shape engine versions keyed by shape name (e.g. `q4_lite` -> `"0.1.75.1"`). */
+  shapeEngineVersions?: Record<string, string>;
   source?: string;
   availability?: 'ready' | 'repair';
   pid?: number;
@@ -98,7 +100,7 @@ export interface SetupHandoffDifference {
 }
 
 export type FloatingMonitorAction = 'main' | 'chat' | 'monitoring' | 'usage' | 'tasks' | 'quickBenchmark' | 'copyApiUrl' | 'refresh' | 'pause' | 'pin';
-export type FloatingMonitorMetric = 'generation' | 'prefill' | 'gpu' | 'vram' | 'cpu' | 'ram' | 'temperature' | 'power' | 'running' | 'queued' | 'cache';
+export type FloatingMonitorMetric = 'generation' | 'prefill' | 'gpu' | 'vram' | 'cpu' | 'ram' | 'temperature' | 'power' | 'totalPower' | 'running' | 'queued' | 'cache';
 /** Layout presets: 条形 (strip) and 详细面板 (panel). The strip's rows are a separate choice. */
 export type FloatingMonitorLayout = 'strip' | 'panel';
 /** Retired presets still found in saved settings; normalize migrates them (see floating-monitor.ts). */

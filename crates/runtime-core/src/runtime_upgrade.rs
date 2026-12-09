@@ -24,9 +24,10 @@ pub mod engine_package;
 pub mod github_source;
 pub mod gpu_select;
 pub mod installed_runtimes;
-mod release_versions;
+pub mod release_versions;
 mod release_zip;
 mod runtime_switch;
+pub mod shape_engine;
 pub use release_versions::{RuntimeReleaseVersion, RuntimeReleaseVersions};
 pub use release_zip::{
     resolve_release_download_asset, resolve_release_download_asset_for, start_install_release,
@@ -58,6 +59,9 @@ pub struct RuntimeReleaseAsset {
     /// Oldest NVIDIA driver the package supports (signed feed `min_driver.nvidia`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvidia_min_driver: Option<String>,
+    /// Oldest Strata runtime the package supports (signed feed `min_runtime`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_runtime: Option<String>,
     /// Why automatic matching chose this package (only on a resolve result, never cached).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_reason: Option<String>,
@@ -92,6 +96,11 @@ pub struct RuntimeUpdateInfo {
     /// `dsv41`). Never part of `assets`, so engine updates cannot select one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dsv41_assets: Vec<RuntimeReleaseAsset>,
+    /// The signed feed's Qwen4 shape engine (`strata-q4-lite`) packages for this platform
+    /// (feed member `shape_engines`, `shape == "q4_lite"`). Never part of `assets`, so engine
+    /// updates cannot select one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shape_q4_lite_assets: Vec<RuntimeReleaseAsset>,
 }
 
 const UPDATE_INFO_KEY: &str = "strataUpstreamUpdateInfo";
@@ -195,6 +204,7 @@ fn release_update_info(release: &Value) -> Result<RuntimeUpdateInfo, String> {
         installable: zip_installable(&assets, std::env::consts::OS, std::env::consts::ARCH),
         assets,
         dsv41_assets: Vec::new(),
+        shape_q4_lite_assets: Vec::new(),
         source_revision: None,
         source_archive_url: None,
         update_available: newer,
@@ -335,6 +345,7 @@ pub async fn update_info_with_cache(
                     published_at: None,
                     assets: Vec::new(),
                     dsv41_assets: Vec::new(),
+                    shape_q4_lite_assets: Vec::new(),
                     source_revision: None,
                     source_archive_url: None,
                     update_available: false,
@@ -375,10 +386,11 @@ async fn fetch_release_info(
     }
     let tag = release["tag_name"].as_str().ok_or("发布标记缺失")?;
     match release_feed_assets(&release, tag, previous_sequence, expected_version).await {
-        Ok(Some((sequence, assets, dsv41))) => {
+        Ok(Some((sequence, assets, dsv41, shape_q4_lite))) => {
             info.feed_sequence = Some(sequence.max(previous_sequence.unwrap_or(0)));
             info.assets.extend(assets);
             info.dsv41_assets = dsv41;
+            info.shape_q4_lite_assets = shape_q4_lite;
         }
         Ok(None) => {}
         // A legacy release stays installable without a feed; a feed-only one must verify.
@@ -467,8 +479,13 @@ async fn trust_legacy_assets_from_github(
     info.assets.extend(official);
 }
 
-/// Feed sequence, engine packages and DeepSeek-V4.1 engine packages of one release.
-type FeedAssets = (u64, Vec<RuntimeReleaseAsset>, Vec<RuntimeReleaseAsset>);
+/// Feed sequence, engine packages, DeepSeek-V4.1 engine packages, and `q4_lite` shape engine packages of one release.
+type FeedAssets = (
+    u64,
+    Vec<RuntimeReleaseAsset>,
+    Vec<RuntimeReleaseAsset>,
+    Vec<RuntimeReleaseAsset>,
+);
 
 async fn release_feed_assets(
     release: &Value,
@@ -576,15 +593,24 @@ async fn release_feed_assets(
         );
     }
     let sequence = feed["sequence"].as_u64().unwrap_or_default();
-    // Only Windows x64 and Linux x64 install official release packages. Any other host
-    // (e.g. macOS, which uses its own Metal engine flow) gets no packages rather than the
-    // Windows list; the verified sequence still advances the rollback guard.
-    let Some(platform) = engine_package::this_release_install_platform() else {
-        return Ok(Some((sequence, Vec::new(), Vec::new())));
+    // Only Windows x64 and Linux x64 install official main engine release packages; macOS ARM64
+    // keeps its pinned Metal engine flow but CAN still receive `strata-q4-lite` shape packages.
+    let engine_platform = engine_package::this_release_install_platform();
+    let shape_platform =
+        engine_package::host_platform(std::env::consts::OS, std::env::consts::ARCH);
+    if engine_platform.is_none() && shape_platform.is_none() {
+        return Ok(Some((sequence, Vec::new(), Vec::new(), Vec::new())));
+    }
+    let engine_foreign_tags = if engine_platform.is_some() {
+        engine_package::foreign_feed_tags(&feed, tag)?
+    } else {
+        Vec::new()
     };
-    let foreign_tags = engine_package::foreign_feed_tags(&feed, tag)?;
+    let shape_foreign_tags = shape_platform
+        .and_then(|platform| engine_package::foreign_shape_feed_tags(&feed, tag, platform).ok())
+        .unwrap_or_default();
     let mut other_releases = std::collections::BTreeMap::new();
-    if !foreign_tags.is_empty() {
+    if !engine_foreign_tags.is_empty() || !shape_foreign_tags.is_empty() {
         let api_client = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(20))
@@ -592,7 +618,7 @@ async fn release_feed_assets(
             .user_agent("Strata-Manager-runtime-updates")
             .build()
             .map_err(|error| error.to_string())?;
-        for foreign in &foreign_tags {
+        for foreign in &engine_foreign_tags {
             let api =
                 format!("https://api.github.com/repos/Niko1221/Strata/releases/tags/{foreign}");
             let (foreign_release, _) =
@@ -604,13 +630,41 @@ async fn release_feed_assets(
             }
             other_releases.insert(foreign.clone(), foreign_release);
         }
+        // Shape-only older release lookups are best-effort so they never block main engine updates.
+        for foreign in &shape_foreign_tags {
+            if other_releases.contains_key(foreign) {
+                continue;
+            }
+            let api =
+                format!("https://api.github.com/repos/Niko1221/Strata/releases/tags/{foreign}");
+            if let Ok((foreign_release, _)) =
+                github_source::get_json(&api_client, &api, &format!("上游发布 {foreign}")).await
+            {
+                if foreign_release["tag_name"].as_str() == Some(foreign.as_str()) {
+                    other_releases.insert(foreign.clone(), foreign_release);
+                }
+            }
+        }
     }
-    let assets = engine_package::feed_assets_from(&feed, release, tag, platform, &other_releases)?;
-    // An unusable `dsv41` member never blocks a Strata engine update.
-    let dsv41 =
-        engine_package::dsv41_feed_assets_from(&feed, release, tag, platform, &other_releases)
-            .unwrap_or_default();
-    Ok(Some((sequence, assets, dsv41)))
+    let (assets, dsv41) = if let Some(platform) = engine_platform {
+        let assets =
+            engine_package::feed_assets_from(&feed, release, tag, platform, &other_releases)?;
+        // An unusable `dsv41` member never blocks a Strata engine update.
+        let dsv41 =
+            engine_package::dsv41_feed_assets_from(&feed, release, tag, platform, &other_releases)
+                .unwrap_or_default();
+        (assets, dsv41)
+    } else {
+        (Vec::new(), Vec::new())
+    };
+    // An unusable `shape_engines` member never blocks a Strata engine update.
+    let shape_q4_lite = shape_platform
+        .and_then(|platform| {
+            engine_package::shape_engine_assets_from(&feed, release, tag, platform, &other_releases)
+                .ok()
+        })
+        .unwrap_or_default();
+    Ok(Some((sequence, assets, dsv41, shape_q4_lite)))
 }
 
 fn valid_revision(value: &str) -> bool {
@@ -2800,6 +2854,7 @@ mod tests {
             installed_bytes: Some(2048),
             archs: Vec::new(),
             nvidia_min_driver: None,
+            min_runtime: None,
             match_reason: None,
         }
     }

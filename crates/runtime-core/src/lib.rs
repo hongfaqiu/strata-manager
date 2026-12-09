@@ -9,6 +9,7 @@ pub mod community_model;
 pub mod component_engine;
 pub mod configuration_copy;
 pub mod control_vector;
+pub mod cpu_power;
 pub mod dflash2;
 pub mod diagnostics;
 pub mod discovery;
@@ -1357,6 +1358,25 @@ impl RuntimeState {
             }
             "dflash2_status_v1" => value(dflash2::status(&profile()?)),
             "dflash2_fetch_v1" => value(dflash2::start(self.clone(), profile()?)),
+            "shape_engine_status_v1" => value(
+                runtime_upgrade::shape_engine::status(
+                    &self,
+                    params
+                        .get("force")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false),
+                )
+                .await,
+            ),
+            "install_shape_engine_v1" => {
+                value(runtime_upgrade::shape_engine::start_install_shape_engine(
+                    self.clone(),
+                    params
+                        .get("assetName")
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                ))
+            }
             "dflash2_check_custom_pack_v1" => value(Ok::<_, String>(dflash2::check_custom_pack(
                 &arg::<String>(&params, "path")?,
             ))),

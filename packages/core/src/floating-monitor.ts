@@ -118,35 +118,36 @@ export const FLOATING_MONITOR_METRICS: FloatingMonitorMetricDefinition[] = [
   { id: 'cpu', label: { 'zh-CN': 'CPU', en: 'CPU' }, unit: '%' },
   { id: 'ram', label: { 'zh-CN': '内存', en: 'RAM' }, unit: 'GiB' },
   { id: 'temperature', label: { 'zh-CN': '温度', en: 'Temperature' }, unit: '°C' },
-  { id: 'power', label: { 'zh-CN': '功耗', en: 'Power' }, unit: 'W' },
+  { id: 'power', label: { 'zh-CN': 'GPU 功耗', en: 'GPU power' }, unit: 'W' },
+  { id: 'totalPower', label: { 'zh-CN': '整机功率', en: 'Total power' }, unit: 'W' },
   { id: 'running', label: { 'zh-CN': '运行', en: 'Running' }, unit: '' },
   { id: 'queued', label: { 'zh-CN': '排队', en: 'Queued' }, unit: '' },
   { id: 'cache', label: { 'zh-CN': '最近缓存', en: 'Last cache' }, unit: '%' },
 ];
 
 export const FLOATING_MONITOR_SHORT_LABELS: Record<'zh-CN' | 'en', Record<FloatingMonitorMetric, string>> = {
-  'zh-CN': { generation: '生成', prefill: '读取', gpu: 'GPU', vram: '显存', cpu: 'CPU', ram: '内存', temperature: '温度', power: '功耗', running: '运行', queued: '排队', cache: '缓存' },
-  en: { generation: 'Gen', prefill: 'Read', gpu: 'GPU', vram: 'VRAM', cpu: 'CPU', ram: 'RAM', temperature: 'Temp', power: 'Power', running: 'Run', queued: 'Queue', cache: 'Cache' },
+  'zh-CN': { generation: '生成', prefill: '读取', gpu: 'GPU', vram: '显存', cpu: 'CPU', ram: '内存', temperature: '温度', power: '功耗', totalPower: '整机', running: '运行', queued: '排队', cache: '缓存' },
+  en: { generation: 'Gen', prefill: 'Read', gpu: 'GPU', vram: 'VRAM', cpu: 'CPU', ram: 'RAM', temperature: 'Temp', power: 'Power', totalPower: 'Total', running: 'Run', queued: 'Queue', cache: 'Cache' },
 };
 
 export const FLOATING_MONITOR_DISPLAY_UNITS: Record<FloatingMonitorMetric, string> = {
   generation: 't/s', prefill: 't/s', gpu: '%', vram: 'GiB', cpu: '%', ram: 'GiB',
-  temperature: '°C', power: 'W', running: '', queued: '', cache: '%',
+  temperature: '°C', power: 'W', totalPower: 'W', running: '', queued: '', cache: '%',
 };
 
 export const FLOATING_MONITOR_VALUE_CHARACTERS: Record<FloatingMonitorMetric, number> = {
-  generation: 6, prefill: 6, gpu: 3, vram: 5, cpu: 3, ram: 5, temperature: 3, power: 4, running: 4, queued: 4, cache: 3,
+  generation: 6, prefill: 6, gpu: 3, vram: 5, cpu: 3, ram: 5, temperature: 3, power: 4, totalPower: 4, running: 4, queued: 4, cache: 3,
 };
 
 /** Automatic text/graph colors, verified against the matching desktop surface. */
 export const FLOATING_MONITOR_PALETTES: Record<'light' | 'dark', Record<FloatingMonitorMetric, string>> = {
   light: {
     generation: '#147d4e', prefill: '#176db4', gpu: '#a85010', vram: '#0c7383', cpu: '#7e45b1', ram: '#4e5cba',
-    temperature: '#bb3f48', power: '#8a6508', running: '#127568', queued: '#a25318', cache: '#6650b3',
+    temperature: '#bb3f48', power: '#8a6508', totalPower: '#9a4508', running: '#127568', queued: '#a25318', cache: '#6650b3',
   },
   dark: {
     generation: '#68e7a5', prefill: '#75bdff', gpu: '#ffbb75', vram: '#5edbe8', cpu: '#c49af7', ram: '#a3b3ff',
-    temperature: '#ff959e', power: '#efd16a', running: '#61d8b9', queued: '#f7ae72', cache: '#b5a2fa',
+    temperature: '#ff959e', power: '#efd16a', totalPower: '#f6b974', running: '#61d8b9', queued: '#f7ae72', cache: '#b5a2fa',
   },
 };
 

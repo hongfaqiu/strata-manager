@@ -375,6 +375,10 @@ export const runtimeCpuCheck = (): Promise<RuntimeCpuCheck> => native('runtime_c
 export const dflash2Status = (profile: ServiceProfile): Promise<import('./drafting').Dflash2Status> => native('dflash2_status', { profile: normalizedProfile(profile) });
 /** Downloads the DFlash2 drafter as a task; progress lines are JSON in the task log. */
 export const fetchDflash2 = (profile: ServiceProfile): Promise<TaskStatus> => native('fetch_dflash2', { profile: normalizedProfile(profile) });
+/** Discovery status of the upstream `strata-q4-lite` shape engine (installed version + feed packages). */
+export const shapeEngineStatus = (force = false): Promise<import('./shape-engine').ShapeEngineStatus> => native('shape_engine_status', { force });
+/** Downloads, verifies, and installs the `strata-q4-lite` shape engine into the user's component folder. */
+export const installShapeEngine = (assetName?: string): Promise<TaskStatus> => native('install_shape_engine', assetName ? { assetName } : {});
 /** Read-only DF2P v1 header and index bounds check of a user-supplied DFlash2 pack file. */
 export const checkDflash2Pack = (path: string): Promise<import('./drafting').CustomDflash2PackCheck> => native('check_dflash2_pack', { path });
 /** The drafter the running engine actually uses, from its verified command line. */

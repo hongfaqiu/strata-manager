@@ -501,6 +501,7 @@ mod tests {
                 vec!["sm_86".into(), "sm_120".into(), "compute_120".into()]
             },
             nvidia_min_driver: (backend == "cuda").then(|| "580.65".into()),
+            min_runtime: None,
             match_reason: None,
         }
     }
@@ -816,6 +817,7 @@ mod tests {
                 installed_bytes: Some(1024 * 1024),
                 archs: archs.iter().map(|a| a.to_string()).collect(),
                 nvidia_min_driver: variant.starts_with("cuda").then(|| "580.65".into()),
+                min_runtime: None,
                 match_reason: None,
             }
         };
@@ -860,6 +862,7 @@ mod tests {
                 installed_bytes: Some(1024 * 1024),
                 archs: archs.iter().map(|a| a.to_string()).collect(),
                 nvidia_min_driver: (backend == "cuda").then(|| "580.65".into()),
+                min_runtime: None,
                 match_reason: None,
             }
         };
@@ -887,6 +890,7 @@ mod tests {
             amd_gfx: vec![],
             intel_discrete: false,
             intel_only: false,
+            intel_archs: Vec::new(),
         };
         assert_eq!(select(&assets, &nvidia).unwrap().0.variant, "cuda13");
         // A discrete RX 7900 (gfx1100) is not what this package was built for.
@@ -971,6 +975,7 @@ mod tests {
             amd_gfx: vec![],
             intel_discrete: false,
             intel_only: false,
+            intel_archs: Vec::new(),
         };
         assert_eq!(select(&assets, &nvidia).unwrap().0.variant, "cuda13");
         let blackwell = gpu_select::GpuProbe {

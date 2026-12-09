@@ -22,8 +22,11 @@ use std::path::{Path, PathBuf};
 
 pub const REFERENCE_PREFIX: &str = "component:";
 const COMPONENT_ID: &str = "strata-engine";
-const SHAPE_Q4_LITE_ID: &str = "strata-q4-lite";
-const SHAPE_Q4_LITE_NAME: &str = "q4_lite";
+pub const SHAPE_Q4_LITE_ID: &str = "strata-q4-lite";
+pub const SHAPE_Q4_LITE_NAME: &str = "q4_lite";
+/// Upstream shape engine directories probed during runtime discovery (`qwen4` -> `q4_lite`,
+/// `ling32` -> `ling32`).
+pub const KNOWN_SHAPES: &[&str] = &[SHAPE_Q4_LITE_NAME, "ling32"];
 const MANIFEST: &str = "engine-component.json";
 const MAX_PACKAGES: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
@@ -89,6 +92,30 @@ pub fn host_platform() -> String {
         other => other,
     };
     format!("{os}-{arch}")
+}
+
+/// Read-only status of a shape engine package in a Strata component folder.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ShapeEngineStatus {
+    /// A usable package for this platform (and backend, if given) is installed.
+    Installed {
+        version: String,
+        backend: String,
+        exe: PathBuf,
+    },
+    /// No usable package is installed (directory absent, empty, or only other platforms/backends).
+    NotInstalled,
+    /// Shape directory exists but reading or validating its package(s) failed.
+    ReadError(String),
+}
+
+impl ShapeEngineStatus {
+    pub fn version(&self) -> Option<&str> {
+        match self {
+            Self::Installed { version, .. } => Some(version.as_str()),
+            Self::NotInstalled | Self::ReadError(_) => None,
+        }
+    }
 }
 
 /// One installed engine package that can be started on this platform.
@@ -340,7 +367,7 @@ fn shape_missing_reason(component_id: &str, detail: &str) -> String {
     )
 }
 
-fn resolve_shape_in(
+pub fn resolve_shape_in(
     components: &Path,
     component_id: &str,
     shape: &str,
@@ -384,7 +411,7 @@ fn resolve_shape_in(
     let Ok(entries) = fs::read_dir(&engine_dir) else {
         return Err(shape_missing_reason(
             component_id,
-            &format!("组件目录 {} 里没有引擎包", engine_dir.display()),
+            &format!("无法读取组件目录 {}", engine_dir.display()),
         ));
     };
     let mut dirs: Vec<PathBuf> = entries
@@ -460,6 +487,116 @@ fn resolve_shape_in(
         }
     }
     Ok(engine)
+}
+
+fn extract_shape_missing_detail<'a>(component_id: &str, err: &'a str) -> Option<&'a str> {
+    let prefix = format!(
+        "配置使用上游 shape 引擎组件（component:{component_id}），但没找到本机可用的引擎包（"
+    );
+    let suffix = "）；Manager 不下载 shape 引擎，请先用上游 Strata 应用或官方终端安装该模型/引擎后再试（Manager 仅可解析已安装的 shape 引擎组件，真实模型启动尚未在真机验证）";
+    err.strip_prefix(&prefix)?.strip_suffix(suffix)
+}
+
+fn is_not_installed_reason(reason: &str) -> bool {
+    reason.contains("不是本机平台（") || reason.contains("配置要求 ")
+}
+
+fn classify_shape_resolve_error(component_id: &str, err: String) -> ShapeEngineStatus {
+    let Some(detail) = extract_shape_missing_detail(component_id, &err) else {
+        return ShapeEngineStatus::ReadError(err);
+    };
+    if detail.ends_with("里没有引擎包") {
+        return ShapeEngineStatus::NotInstalled;
+    }
+    if let Some((_, reasons)) = detail.rsplit_once('：') {
+        let mut items = reasons.split('；').peekable();
+        if items.peek().is_some() && items.all(is_not_installed_reason) {
+            return ShapeEngineStatus::NotInstalled;
+        }
+    }
+    ShapeEngineStatus::ReadError(detail.to_owned())
+}
+
+/// Read-only lookup for an installed shape engine under a given `components` folder.
+/// Reuses [`resolve_shape_in`] (pin wins, else newest version) and classifies its missing-package
+/// message into [`ShapeEngineStatus::NotInstalled`] vs [`ShapeEngineStatus::ReadError`].
+pub fn installed_shape_engine_in(
+    components: &Path,
+    shape: &str,
+    backend: Option<&str>,
+    platform: &str,
+) -> Result<ShapeEngineStatus, String> {
+    let component_id =
+        component_id_for_shape(shape).ok_or_else(|| format!("无效的 shape 名称：{shape}"))?;
+    match resolve_shape_in(components, &component_id, shape, None, backend, platform) {
+        Ok(engine) => Ok(ShapeEngineStatus::Installed {
+            version: engine.version,
+            backend: engine.backend,
+            exe: engine.exe,
+        }),
+        Err(err) => Ok(classify_shape_resolve_error(&component_id, err)),
+    }
+}
+
+/// Read-only lookup for an installed shape engine in this user's [`components_dir`].
+pub fn installed_shape_engine(
+    shape: &str,
+    backend: Option<&str>,
+    platform: &str,
+) -> Result<ShapeEngineStatus, String> {
+    if component_id_for_shape(shape).is_none() {
+        return Err(format!("无效的 shape 名称：{shape}"));
+    }
+    let Some(components) = components_dir() else {
+        return Ok(ShapeEngineStatus::NotInstalled);
+    };
+    installed_shape_engine_in(&components, shape, backend, platform)
+}
+
+/// Convenience wrapper for [`installed_shape_engine`] on [`host_platform`].
+pub fn installed_shape_engine_for_host(
+    shape: &str,
+    backend: Option<&str>,
+) -> Result<ShapeEngineStatus, String> {
+    installed_shape_engine(shape, backend, &host_platform())
+}
+
+/// Read-only shape engine lookup for a Strata runtime folder: checks the runtime's own
+/// `<root>/components` ([`MANAGED_COMPONENTS_DIR`]) first, then falls back to the per-user
+/// [`components_dir`].
+pub fn installed_shape_engine_for_runtime_on(
+    root: &Path,
+    shape: &str,
+    backend: Option<&str>,
+    platform: &str,
+) -> Result<ShapeEngineStatus, String> {
+    if component_id_for_shape(shape).is_none() {
+        return Err(format!("无效的 shape 名称：{shape}"));
+    }
+    let managed = root.join(MANAGED_COMPONENTS_DIR);
+    let managed_status = installed_shape_engine_in(&managed, shape, backend, platform)?;
+    if matches!(managed_status, ShapeEngineStatus::Installed { .. }) {
+        return Ok(managed_status);
+    }
+    if let Some(user_components) = components_dir() {
+        if user_components != managed {
+            let user_status =
+                installed_shape_engine_in(&user_components, shape, backend, platform)?;
+            if !matches!(user_status, ShapeEngineStatus::NotInstalled) {
+                return Ok(user_status);
+            }
+        }
+    }
+    Ok(managed_status)
+}
+
+/// Convenience wrapper for [`installed_shape_engine_for_runtime_on`] on [`host_platform`].
+pub fn installed_shape_engine_for_runtime(
+    root: &Path,
+    shape: &str,
+    backend: Option<&str>,
+) -> Result<ShapeEngineStatus, String> {
+    installed_shape_engine_for_runtime_on(root, shape, backend, &host_platform())
 }
 
 /// The engine a `component:strata-engine` (or already-installed `component:strata-q4-lite`)
@@ -1435,5 +1572,168 @@ mod tests {
             err_e.contains("strata-q4-lite") && err_e.contains("符号链接"),
             "{err_e}"
         );
+    }
+
+    #[test]
+    fn installed_shape_engine_classifies_installed_low_missing_and_corrupt_manifest() {
+        let temp = tempfile::tempdir().unwrap();
+
+        // 1. Not installed: only a main engine package exists (no shapes directory), or empty shapes dir.
+        let missing_dir = temp.path().join("missing");
+        package(
+            &missing_dir,
+            "0.1.73-windows-x86_64-cuda",
+            manifest("0.1.73", "windows-x86_64", "cuda"),
+            Some("strata.exe"),
+        );
+        with_components_dir(&missing_dir, || {
+            assert_eq!(
+                installed_shape_engine("q4_lite", None, "windows-x86_64").unwrap(),
+                ShapeEngineStatus::NotInstalled
+            );
+            // Empty shapes/<shape>/engine directory is still NotInstalled.
+            fs::create_dir_all(missing_dir.join("shapes/q4_lite/engine")).unwrap();
+            assert_eq!(
+                installed_shape_engine("q4_lite", None, "windows-x86_64").unwrap(),
+                ShapeEngineStatus::NotInstalled
+            );
+        });
+
+        // Another platform's valid package is NotInstalled on windows-x86_64.
+        let other_platform_dir = temp.path().join("other-platform");
+        shape_package(
+            &other_platform_dir,
+            "q4_lite",
+            "0.1.75.1-linux-x86_64-cuda",
+            shape_manifest("0.1.75.1", "linux-x86_64", "cuda", "strata"),
+            &["strata"],
+        );
+        with_components_dir(&other_platform_dir, || {
+            assert_eq!(
+                installed_shape_engine("q4_lite", None, "windows-x86_64").unwrap(),
+                ShapeEngineStatus::NotInstalled
+            );
+        });
+
+        // 2. Installed (too-old version, e.g. 0.1.73) — reports Installed with that version.
+        let low_dir = temp.path().join("low");
+        shape_package(
+            &low_dir,
+            "q4_lite",
+            "0.1.73-windows-x86_64-cuda",
+            shape_manifest("0.1.73", "windows-x86_64", "cuda", "strata.exe"),
+            &["strata.exe"],
+        );
+        with_components_dir(&low_dir, || {
+            let status = installed_shape_engine("q4_lite", None, "windows-x86_64").unwrap();
+            assert_eq!(status.version(), Some("0.1.73"));
+            assert!(matches!(
+                status,
+                ShapeEngineStatus::Installed { ref version, ref backend, .. }
+                    if version == "0.1.73" && backend == "cuda"
+            ));
+        });
+
+        // 3. Installed (satisfies 0.1.74+, e.g. 0.1.75.1 with variant suffix) + rollback pin + ling32.
+        let ok_dir = temp.path().join("ok");
+        shape_package(
+            &ok_dir,
+            "q4_lite",
+            "0.1.74-windows-x86_64-cuda",
+            shape_manifest("0.1.74", "windows-x86_64", "cuda", "strata.exe"),
+            &["strata.exe"],
+        );
+        shape_package(
+            &ok_dir,
+            "q4_lite",
+            "0.1.75.1-windows-x86_64-cuda-cuda13",
+            shape_manifest("0.1.75.1", "windows-x86_64", "cuda", "strata.exe"),
+            &["strata.exe"],
+        );
+        let ling32_manifest = json!({
+            "schema_version": 2,
+            "id": "strata-ling32",
+            "name": "strata-ling32",
+            "shape": "ling32",
+            "version": "0.1.73",
+            "platform": "windows-x86_64",
+            "backend": "cuda",
+            "entrypoint": "strata.exe",
+            "build_id": "x",
+            "files": []
+        });
+        shape_package(
+            &ok_dir,
+            "ling32",
+            "0.1.73-windows-x86_64-cuda",
+            ling32_manifest,
+            &["strata.exe"],
+        );
+        with_components_dir(&ok_dir, || {
+            let q4 = installed_shape_engine("q4_lite", None, "windows-x86_64").unwrap();
+            assert_eq!(q4.version(), Some("0.1.75.1"));
+            let ling = installed_shape_engine("ling32", None, "windows-x86_64").unwrap();
+            assert_eq!(ling.version(), Some("0.1.73"));
+
+            // Rollback pin wins, matching resolve_shape_in.
+            let updates = ok_dir.join("shapes/q4_lite/.updates");
+            fs::create_dir_all(&updates).unwrap();
+            fs::write(
+                updates.join("state.json"),
+                json!({"engine": {"pinned": "0.1.74-windows-x86_64-cuda"}}).to_string(),
+            )
+            .unwrap();
+            let pinned = installed_shape_engine("q4_lite", None, "windows-x86_64").unwrap();
+            assert_eq!(pinned.version(), Some("0.1.74"));
+        });
+
+        // 4. Shape directory exists but manifest is corrupt -> ReadError.
+        let corrupt_dir = temp.path().join("corrupt");
+        let broken_pkg = corrupt_dir.join("shapes/q4_lite/engine/0.1.75-windows-x86_64-cuda");
+        fs::create_dir_all(&broken_pkg).unwrap();
+        fs::write(broken_pkg.join(MANIFEST), "{not valid json").unwrap();
+        fs::write(broken_pkg.join("strata.exe"), b"engine").unwrap();
+        with_components_dir(&corrupt_dir, || {
+            let status = installed_shape_engine("q4_lite", None, "windows-x86_64").unwrap();
+            match status {
+                ShapeEngineStatus::ReadError(reason) => {
+                    assert!(reason.contains("不是有效的 JSON"), "{reason}");
+                }
+                other => panic!("expected ReadError for corrupt manifest, got {other:?}"),
+            }
+        });
+
+        // 5. Runtime-aware lookup prefers <root>/components over user components_dir(), and falls back.
+        let runtime_root = temp.path().join("runtime");
+        fs::create_dir_all(&runtime_root).unwrap();
+        with_components_dir(&low_dir, || {
+            let from_user = installed_shape_engine_for_runtime_on(
+                &runtime_root,
+                "q4_lite",
+                None,
+                "windows-x86_64",
+            )
+            .unwrap();
+            assert_eq!(from_user.version(), Some("0.1.73"));
+
+            shape_package(
+                &runtime_root.join(MANAGED_COMPONENTS_DIR),
+                "q4_lite",
+                "0.1.75.1-windows-x86_64-cuda-cuda13",
+                shape_manifest("0.1.75.1", "windows-x86_64", "cuda", "strata.exe"),
+                &["strata.exe"],
+            );
+            let from_managed = installed_shape_engine_for_runtime_on(
+                &runtime_root,
+                "q4_lite",
+                None,
+                "windows-x86_64",
+            )
+            .unwrap();
+            assert_eq!(from_managed.version(), Some("0.1.75.1"));
+        });
+
+        // Invalid shape name returns Err.
+        assert!(installed_shape_engine("../bad", None, "windows-x86_64").is_err());
     }
 }

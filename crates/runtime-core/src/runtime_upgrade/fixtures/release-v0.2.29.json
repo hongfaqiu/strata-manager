@@ -1,0 +1,196 @@
+{
+ "html_url": "https://github.com/Niko1221/Strata/releases/tag/v0.2.29",
+ "tag_name": "v0.2.29",
+ "prerelease": false,
+ "draft": false,
+ "name": "Strata 0.2.29",
+ "published_at": "2026-12-08T06:29:11Z",
+ "assets": [
+  {
+   "name": "install-manifest.txt",
+   "size": 545,
+   "digest": "sha256:d8f57e0e7cd0ec5cd9c6bd2f2154992f053dabf4209e3f86031e1cba4a2c8db0",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/install-manifest.txt"
+  },
+  {
+   "name": "install.ps1",
+   "size": 16236,
+   "digest": "sha256:231b6323ecd99b42ac645056a9c5d162b2e1610ad6d4a8956b24de996c86dde9",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/install.ps1"
+  },
+  {
+   "name": "install.sh",
+   "size": 12331,
+   "digest": "sha256:d67f9fb21904dad2f19909452e67b79ba7f0fc93454b9447c3a02b91fc0002e4",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/install.sh"
+  },
+  {
+   "name": "latest.json",
+   "size": 2110,
+   "digest": "sha256:7ed90afe0ddea4013491186d3031dee16d48779112f561a2e935423666ad0182",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/latest.json"
+  },
+  {
+   "name": "SHA256SUMS.txt",
+   "size": 3083,
+   "digest": "sha256:9a879640162500eecb50898a824e062ee6e7b43aca8be7d0f0b3f0e36994d748",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/SHA256SUMS.txt"
+  },
+  {
+   "name": "Strata-0.2.29-linux-x86_64.AppImage",
+   "size": 294349304,
+   "digest": "sha256:300b7f3008de8647ceecf46f265fe26804826bd53e0880660ad7e46c0ef66ddb",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/Strata-0.2.29-linux-x86_64.AppImage"
+  },
+  {
+   "name": "Strata-0.2.29-linux-x86_64.AppImage.sig",
+   "size": 428,
+   "digest": "sha256:d3de5e0117817564ce018fa82aa4b396bc333d9791531346725948b990bce468",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/Strata-0.2.29-linux-x86_64.AppImage.sig"
+  },
+  {
+   "name": "Strata-0.2.29-macos-arm64.dmg",
+   "size": 153959028,
+   "digest": "sha256:c6c431813c46fd46297c80569b9c6538e008d4812e9a4ce52391b45f95570f78",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/Strata-0.2.29-macos-arm64.dmg"
+  },
+  {
+   "name": "Strata-0.2.29-windows-x64-setup.exe",
+   "size": 104398241,
+   "digest": "sha256:ee51b93df5ef0d445b1226ab2429ac0eabbe085385381bc356b684cd36c72d29",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/Strata-0.2.29-windows-x64-setup.exe"
+  },
+  {
+   "name": "Strata-0.2.29-windows-x64-setup.exe.sig",
+   "size": 428,
+   "digest": "sha256:d340ca23c7573ba678662e0a45d3f74fbd516438f8be2e746e3c6f0abac04442",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/Strata-0.2.29-windows-x64-setup.exe.sig"
+  },
+  {
+   "name": "strata-control-0.1.75.2-macos-arm64.tar.gz",
+   "size": 43710616,
+   "digest": "sha256:a324198c05f061f955b3f62283e97d9f6104f45b159064bf8d90e4f53d4488bb",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-control-0.1.75.2-macos-arm64.tar.gz"
+  },
+  {
+   "name": "strata-control-0.1.77-linux-aarch64.tar.gz",
+   "size": 80234932,
+   "digest": "sha256:fb5e57d9274defe7e565dd8b5f84c2614844e1bee30a9429e7761795526859bb",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-control-0.1.77-linux-aarch64.tar.gz"
+  },
+  {
+   "name": "strata-control-0.1.77-linux-x86_64.tar.gz",
+   "size": 96666553,
+   "digest": "sha256:211d41214fe31399e2e84acf320ce56c974bf5eb5c000853a5e55165f6c9bc82",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-control-0.1.77-linux-x86_64.tar.gz"
+  },
+  {
+   "name": "strata-control-0.1.77-macos-arm64.tar.gz",
+   "size": 43839840,
+   "digest": "sha256:0bc5d71cad5a5a1ec324878bb16538413d9d5725e549c46a070baafdb90f7566",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-control-0.1.77-macos-arm64.tar.gz"
+  },
+  {
+   "name": "strata-control-0.1.77-windows-x86_64.zip",
+   "size": 63651130,
+   "digest": "sha256:3326137c8e8a575a9fba5e82ba214d36337b2c662e208d807297f619120aab12",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-control-0.1.77-windows-x86_64.zip"
+  },
+  {
+   "name": "strata-control-0.1.78-linux-x86_64.tar.gz",
+   "size": 96682154,
+   "digest": "sha256:5b240a63b304ef15f5d02eb7997ff4a3a58aaa01675b412de74243d9f169eaa8",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-control-0.1.78-linux-x86_64.tar.gz"
+  },
+  {
+   "name": "strata-control-0.1.78-windows-x86_64.zip",
+   "size": 63667055,
+   "digest": "sha256:012ab7bbba0b38a5f1fec7d7a5bf902e6d3828bca35d6c20148a8f5cfc59ec0d",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-control-0.1.78-windows-x86_64.zip"
+  },
+  {
+   "name": "strata-feed-linux-aarch64.json",
+   "size": 6028,
+   "digest": "sha256:4e0f2c5425c944b362a766ef0085ea7f0c6e889bfabd152aa30a14a681ca062a",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-feed-linux-aarch64.json"
+  },
+  {
+   "name": "strata-feed-linux-aarch64.json.sig",
+   "size": 151,
+   "digest": "sha256:5d49fbff4188a390d0f3fda5a98a66f0387145673b0fcfb3223404bfdd9c0c72",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-feed-linux-aarch64.json.sig"
+  },
+  {
+   "name": "strata-feed.json",
+   "size": 59231,
+   "digest": "sha256:91623d89f1a76334c09b271fbbf08fbd1eaedfaf8f8762563e08db390e991cd3",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-feed.json"
+  },
+  {
+   "name": "strata-feed.json.sig",
+   "size": 151,
+   "digest": "sha256:a92258d70a63b96909482feb824163d38195cb8fabd9e5518c306e27cc634303",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-feed.json.sig"
+  },
+  {
+   "name": "strata-q4-lite-0.1.77-linux-aarch64-cuda-cuda13.tar.gz",
+   "size": 629248138,
+   "digest": "sha256:8124785cbd125dd7f85df0410669c94ecb4c3be1abdd0faf41a3a7936a57f9cb",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.77-linux-aarch64-cuda-cuda13.tar.gz"
+  },
+  {
+   "name": "strata-q4-lite-0.1.77-linux-x86_64-cuda-cuda12.tar.gz",
+   "size": 1192429244,
+   "digest": "sha256:e6e77574c29c99a69d4c3997058c7fbc15a4db94b6bdb4de3403d03264f9104c",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.77-linux-x86_64-cuda-cuda12.tar.gz"
+  },
+  {
+   "name": "strata-q4-lite-0.1.77-linux-x86_64-cuda-cuda13.tar.gz",
+   "size": 717974995,
+   "digest": "sha256:d158125045a892f4e403f633b00c272c32ff5de99dbc5c36f4581b9a098c7c41",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.77-linux-x86_64-cuda-cuda13.tar.gz"
+  },
+  {
+   "name": "strata-q4-lite-0.1.77-macos-arm64-metal.tar.gz",
+   "size": 2943456,
+   "digest": "sha256:16438884c4b57e53494457bb6ab0bf825bfd81db132d725e9383519efca408ab",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.77-macos-arm64-metal.tar.gz"
+  },
+  {
+   "name": "strata-q4-lite-0.1.77-windows-x86_64-cuda-cuda12.tar.gz",
+   "size": 1165028368,
+   "digest": "sha256:7960a610a567d6cc3c3c14e5ca88edac75b2de9f51f4d9be1f95165d7638db8a",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.77-windows-x86_64-cuda-cuda12.tar.gz"
+  },
+  {
+   "name": "strata-q4-lite-0.1.77-windows-x86_64-cuda-cuda13.tar.gz",
+   "size": 694765674,
+   "digest": "sha256:01fadbf3d2e33d00c9a1be936c80a99563525a59e82b1d6fd6141341fc52b808",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.77-windows-x86_64-cuda-cuda13.tar.gz"
+  },
+  {
+   "name": "strata-q4-lite-0.1.78-linux-x86_64-sycl-port.tar.gz",
+   "size": 229060956,
+   "digest": "sha256:e2e370a967284575e27f59c70a8861b6220d60abcd22f00eacde55dbcd47fe2c",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.78-linux-x86_64-sycl-port.tar.gz"
+  },
+  {
+   "name": "strata-q4-lite-0.1.78-windows-x86_64-sycl-port.tar.gz",
+   "size": 66768826,
+   "digest": "sha256:2315bf67636c56b09879a6a08f9ef0b2be34db6b6abb30e6432600fa566e65e0",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.78-windows-x86_64-sycl-port.tar.gz"
+  },
+  {
+   "name": "Strata.app.tar.gz",
+   "size": 153799200,
+   "digest": "sha256:cfb6213b8753a30c01ac6642ef486b1ab60a7abd126fcc74e10be3d4ce132a69",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/Strata.app.tar.gz"
+  },
+  {
+   "name": "Strata.app.tar.gz.sig",
+   "size": 404,
+   "digest": "sha256:61b013c4217167534937a7580bc4581f6986295a4b52374cdece4887c617a96f",
+   "browser_download_url": "https://github.com/Niko1221/Strata/releases/download/v0.2.29/Strata.app.tar.gz.sig"
+  }
+ ]
+}

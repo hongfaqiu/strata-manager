@@ -161,13 +161,20 @@ describe('floating monitor presets and metric catalogue', () => {
 
   it('provides localized labels and units for every available metric', () => {
     expect(FLOATING_MONITOR_METRICS.map(metric => metric.id)).toEqual([
-      'generation', 'prefill', 'gpu', 'vram', 'cpu', 'ram', 'temperature', 'power', 'running', 'queued', 'cache',
+      'generation', 'prefill', 'gpu', 'vram', 'cpu', 'ram', 'temperature', 'power', 'totalPower', 'running', 'queued', 'cache',
     ]);
     for (const metric of FLOATING_MONITOR_METRICS) {
       expect(metric.label['zh-CN']).not.toBe('');
       expect(metric.label.en).not.toBe('');
       expect(metric.unit).toBeTypeOf('string');
     }
+    expect(FLOATING_MONITOR_DEFAULTS.metrics).not.toContain('totalPower');
+    expect(FLOATING_MONITOR_METRICS.find(m => m.id === 'power')?.label).toEqual({ 'zh-CN': 'GPU 功耗', en: 'GPU power' });
+    expect(FLOATING_MONITOR_METRICS.find(m => m.id === 'totalPower')?.label).toEqual({ 'zh-CN': '整机功率', en: 'Total power' });
+    expect(normalizeFloatingMonitorPreferences({ metrics: ['generation', 'totalPower', 'power'], metricColors: { totalPower: '#AA5511' } })).toMatchObject({
+      metrics: ['generation', 'totalPower', 'power'],
+      metricColors: { totalPower: '#aa5511' },
+    });
   });
 
   it('provides theme-aware default colors with readable contrast on monitor surfaces', () => {

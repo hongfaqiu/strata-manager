@@ -60,6 +60,8 @@ fn map_method(command: &str) -> Result<&str, String> {
         "runtime_cpu_check" => "runtime_cpu_check_v1",
         "dflash2_status" => "dflash2_status_v1",
         "fetch_dflash2" => "dflash2_fetch_v1",
+        "shape_engine_status" => "shape_engine_status_v1",
+        "install_shape_engine" => "install_shape_engine_v1",
         "check_dflash2_pack" => "dflash2_check_custom_pack_v1",
         "running_drafting" => "running_drafting_v1",
         "apply_settings" => "server_apply_settings", // handled locally

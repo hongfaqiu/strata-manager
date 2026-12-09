@@ -689,6 +689,8 @@ async fn request_from(
     if method == "GET" && (path == "/metrics" || path.starts_with("/metrics?")) {
         // The engine reads only NVIDIA cards; fill AMD readings for a service on this PC (#86).
         crate::amd_gpu::augment_local_metrics(&profile.base_url, &mut value).await;
+        // Fill local CPU power (Linux RAPL) and whole-system total_power when both GPU & CPU are available.
+        crate::cpu_power::augment_local_metrics(&profile.base_url, &mut value).await;
         state.energy_observe(&profile.id, &value);
     }
     Ok(value)
