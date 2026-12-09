@@ -32,6 +32,8 @@ export interface DetectedRuntime {
   profile: ServiceProfile;
   /** DeepSeek engine (separate package) its DeepSeek configurations use. */
   dsv41Version?: string;
+  /** Installed shape engine versions keyed by shape name (e.g. `q4_lite` -> `"0.1.75.1"`). */
+  shapeEngineVersions?: Record<string, string>;
   /** Whether the installed engine package includes a picture reader (`strata-vision`). Omitted or true keeps image input available. */
   hasVisionReader?: boolean;
 }

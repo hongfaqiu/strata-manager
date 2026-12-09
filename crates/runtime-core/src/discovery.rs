@@ -7,7 +7,7 @@ use crate::{external, network, storage, types::ServiceProfile};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
     io::Write,
     net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener},
@@ -47,6 +47,9 @@ pub struct LocalCandidate {
     /// Strata release (what users install and see); `runtime_version` is the engine build.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_version: Option<String>,
+    /// Installed shape engine versions keyed by shape name (e.g. `q4_lite` -> `"0.1.75.1"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shape_engine_versions: BTreeMap<String, String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,6 +88,9 @@ pub struct DetectedRuntime {
     /// DeepSeek engine (separate package) the folder's DeepSeek configurations use or it holds.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dsv41_version: Option<String>,
+    /// Installed shape engine versions keyed by shape name (e.g. `q4_lite` -> `"0.1.75.1"`).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub shape_engine_versions: BTreeMap<String, String>,
     /// Whether the installed engine package includes a picture reader (`strata-vision`).
     /// Official SYCL packages (upstream #5716) currently ship without one. Missing from
     /// older payloads is treated as present so existing fixtures stay unchanged.
@@ -962,6 +968,7 @@ fn inspect_config(
         },
         runtime_version: engine_version.clone(),
         release_version: release_version(&root, engine_version.as_deref()),
+        shape_engine_versions: shape_engine_versions(&root),
         source: Some(source.into()),
         availability: Some(
             if fatal_reasons.is_empty() {
@@ -1765,6 +1772,7 @@ fn inspect_runtime_directories(
             reason: (!reasons.is_empty()).then(|| reasons.join("；")),
             profile,
             dsv41_version: dsv41_version(&root),
+            shape_engine_versions: shape_engine_versions(&root),
             has_vision_reader: crate::engine_vision::engine_has_vision_reader(
                 &root,
                 engine_hint.as_deref(),
@@ -1772,6 +1780,30 @@ fn inspect_runtime_directories(
         });
     }
     runtimes
+}
+
+/// Installed shape engine versions for a runtime directory, keyed by shape name
+/// (`q4_lite`, `ling32`). Checks `<root>/components` first, then the per-user component folder.
+pub(crate) fn shape_engine_versions(root: &Path) -> BTreeMap<String, String> {
+    shape_engine_versions_on(root, &crate::component_engine::host_platform())
+}
+
+fn shape_engine_versions_on(root: &Path, platform: &str) -> BTreeMap<String, String> {
+    use crate::runtime_upgrade::engine_package::valid_version;
+    let mut versions = BTreeMap::new();
+    for shape in crate::component_engine::KNOWN_SHAPES {
+        if let Ok(crate::component_engine::ShapeEngineStatus::Installed { version, .. }) =
+            crate::component_engine::installed_shape_engine_for_runtime_on(
+                root, shape, None, platform,
+            )
+        {
+            let trimmed = version.trim();
+            if valid_version(trimmed) {
+                versions.insert((*shape).to_owned(), trimmed.to_owned());
+            }
+        }
+    }
+    versions
 }
 
 /// Version of an exe inside `engine-dsv41/<version>-<platform>-<backend>/`.
@@ -2805,6 +2837,7 @@ pub(crate) fn prepare_legacy_import(
         reason: None,
         runtime_version: None,
         release_version: None,
+        shape_engine_versions: BTreeMap::new(),
         source: Some("legacy-profile".into()),
         availability: None,
         pid: None,
@@ -3007,6 +3040,99 @@ mod tests {
             .unwrap();
         }
         assert_eq!(dsv41_version(root.path()).as_deref(), Some("0.1.56"));
+    }
+
+    #[test]
+    fn detected_runtime_populates_shape_engine_versions_without_altering_runtime_version() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("Strata");
+        fs::create_dir_all(root.join("serve")).unwrap();
+        fs::create_dir_all(root.join("engine")).unwrap();
+        fs::write(root.join("setup.py"), b"# fixture").unwrap();
+        fs::write(root.join("serve/server.py"), b"# fixture").unwrap();
+        fs::write(
+            root.join("engine/BUILD.json"),
+            serde_json::json!({ "version": "0.1.73" }).to_string(),
+        )
+        .unwrap();
+
+        let platform = crate::component_engine::host_platform();
+        let entry = if cfg!(windows) {
+            "strata.exe"
+        } else {
+            "strata"
+        };
+        let components = temp.path().join("user-components");
+        for (shape, id, folder, version) in [
+            (
+                "q4_lite",
+                "strata-q4-lite",
+                format!("0.1.75.1-{platform}-cuda-cuda13"),
+                "0.1.75.1",
+            ),
+            (
+                "ling32",
+                "strata-ling32",
+                format!("0.1.73-{platform}-cuda"),
+                "0.1.73",
+            ),
+        ] {
+            let pkg = components
+                .join("shapes")
+                .join(shape)
+                .join("engine")
+                .join(folder);
+            fs::create_dir_all(&pkg).unwrap();
+            fs::write(pkg.join(entry), b"engine").unwrap();
+            fs::write(
+                pkg.join("engine-component.json"),
+                serde_json::json!({
+                    "schema_version": 2,
+                    "id": id,
+                    "name": id,
+                    "shape": shape,
+                    "version": version,
+                    "platform": platform,
+                    "backend": "cuda",
+                    "entrypoint": entry,
+                    "build_id": "fixture",
+                    "files": []
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+
+        let detected = crate::component_engine::with_components_dir(&components, || {
+            inspect_runtime_directories(&[], vec![root.clone()], &HashMap::new())
+        });
+        assert_eq!(detected.len(), 1);
+        let rt = &detected[0];
+        // Main engine version remains BUILD.json (0.1.73), never overwritten by shape engines.
+        assert_eq!(rt.runtime_version.as_deref(), Some("0.1.73"));
+        assert_eq!(
+            rt.shape_engine_versions.get("q4_lite").map(String::as_str),
+            Some("0.1.75.1")
+        );
+        assert_eq!(
+            rt.shape_engine_versions.get("ling32").map(String::as_str),
+            Some("0.1.73")
+        );
+        let json = serde_json::to_value(rt).unwrap();
+        assert_eq!(json["shapeEngineVersions"]["q4_lite"], "0.1.75.1");
+        assert_eq!(json["shapeEngineVersions"]["ling32"], "0.1.73");
+
+        // When no shape engines exist, field is omitted on serialization and defaults on legacy JSON.
+        let empty = temp.path().join("empty-components");
+        let empty_detected = crate::component_engine::with_components_dir(&empty, || {
+            inspect_runtime_directories(&[], vec![root.clone()], &HashMap::new())
+        });
+        assert_eq!(empty_detected.len(), 1);
+        assert!(empty_detected[0].shape_engine_versions.is_empty());
+        let empty_json = serde_json::to_value(&empty_detected[0]).unwrap();
+        assert!(empty_json.get("shapeEngineVersions").is_none());
+        let roundtrip: DetectedRuntime = serde_json::from_value(empty_json).unwrap();
+        assert!(roundtrip.shape_engine_versions.is_empty());
     }
 
     fn management_cmdline(values: &[&str]) -> Vec<u8> {

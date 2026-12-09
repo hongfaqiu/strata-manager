@@ -3,6 +3,7 @@ import {
   MODEL_CATALOG,
   catalogEngineGate,
   catalogReleaseGate,
+  catalogShapeEngineGate,
   filterCatalogForPlatform,
   isCatalogCombination,
   macCatalogFamilyAllowed,
@@ -26,6 +27,7 @@ describe('qwen4 catalog', () => {
     ]);
     expect(model.minRelease).toBe('0.2.26');
     expect(model.minEngine).toBe('0.1.74');
+    expect(model.shapeEngine).toEqual({ shape: 'q4_lite', label: 'strata-q4-lite' });
     expect(model.images).toBe(false);
 
     // .strata builds: model + PLE Q4 (11.52 GB) + MTP (0.375 GB) + Vision (0.893 GB)
@@ -55,6 +57,79 @@ describe('qwen4 catalog', () => {
     expect(catalogReleaseGate('qwen4', 'v0.2.27')?.ok).toBe(true);
     expect(catalogEngineGate('qwen4', '0.1.73')?.ok).toBe(false);
     expect(catalogEngineGate('qwen4', '0.1.74')?.ok).toBe(true);
+  });
+
+  it('evaluates catalogShapeEngineGate for missing, too-old, and satisfied versions', () => {
+    // Missing shape engine (undefined, null, empty/whitespace)
+    expect(catalogShapeEngineGate('qwen4', 'Compact', undefined)).toEqual({
+      shape: 'q4_lite',
+      label: 'strata-q4-lite',
+      minEngine: '0.1.74',
+      ok: false,
+      reason: 'missing',
+    });
+    expect(catalogShapeEngineGate('qwen4', 'UD-Q4_K_XL', null)).toEqual({
+      shape: 'q4_lite',
+      label: 'strata-q4-lite',
+      minEngine: '0.1.74',
+      ok: false,
+      reason: 'missing',
+    });
+    expect(catalogShapeEngineGate('qwen4', 'Compact', '   ')).toEqual({
+      shape: 'q4_lite',
+      label: 'strata-q4-lite',
+      minEngine: '0.1.74',
+      ok: false,
+      reason: 'missing',
+    });
+
+    // Installed but too old
+    expect(catalogShapeEngineGate('qwen4', 'Compact', '0.1.73')).toEqual({
+      shape: 'q4_lite',
+      label: 'strata-q4-lite',
+      minEngine: '0.1.74',
+      currentVersion: '0.1.73',
+      ok: false,
+      reason: 'too-old',
+    });
+    expect(catalogShapeEngineGate('qwen4', 'UD-IQ4_XS', '0.1.73.9')).toEqual({
+      shape: 'q4_lite',
+      label: 'strata-q4-lite',
+      minEngine: '0.1.74',
+      currentVersion: '0.1.73.9',
+      ok: false,
+      reason: 'too-old',
+    });
+
+    // Installed and satisfies 0.1.74+ (including 4-part version like 0.1.75.1)
+    expect(catalogShapeEngineGate('qwen4', 'Compact', '0.1.74')).toEqual({
+      shape: 'q4_lite',
+      label: 'strata-q4-lite',
+      minEngine: '0.1.74',
+      currentVersion: '0.1.74',
+      ok: true,
+    });
+    expect(catalogShapeEngineGate('qwen4', 'Compact', '0.1.75.1')).toEqual({
+      shape: 'q4_lite',
+      label: 'strata-q4-lite',
+      minEngine: '0.1.74',
+      currentVersion: '0.1.75.1',
+      ok: true,
+    });
+    expect(catalogShapeEngineGate('qwen4', 'UD-Q4_K_XL', 'v0.1.75.1')).toEqual({
+      shape: 'q4_lite',
+      label: 'strata-q4-lite',
+      minEngine: '0.1.74',
+      currentVersion: 'v0.1.75.1',
+      ok: true,
+    });
+
+    // Non-shape families (including ling32 without minEngine) return null
+    expect(catalogShapeEngineGate('qwen', 'IQ3_S', '0.1.73')).toBeNull();
+    expect(catalogShapeEngineGate('unsloth', 'UD-IQ1_M', '0.1.56')).toBeNull();
+    expect(catalogShapeEngineGate('deepseek41', 'IST-DAS-2.00bpw', '0.1.73')).toBeNull();
+    expect(catalogShapeEngineGate('nvfp4', 'NVFP4', '0.1.44')).toBeNull();
+    expect(catalogShapeEngineGate('ling32', 'SQ-96', '0.1.73')).toBeNull();
   });
 
   it('is hidden on Mac and refuses images in download snapshots', () => {

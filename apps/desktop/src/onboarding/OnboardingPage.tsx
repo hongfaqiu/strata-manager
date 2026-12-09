@@ -387,7 +387,7 @@ function ModelStep(props: StepProps & { runtimeProfile?: ServiceProfile }) {
   if (source === 'existing' && props.onChooseDirectory && props.onChooseFile) return <div className="ob-panel" data-testid="ob-existing-model">
     {sourceSwitch}
     <Head title={t('obSourceExisting')}>{existingIntro(props.language)}</Head>
-    <ExistingModelPanel compact language={props.language} desktop={props.desktop} runtime={runtime} runtimeVersion={props.guide.readyRuntime?.runtimeVersion} hasVisionReader={props.guide.readyRuntime?.hasVisionReader} busy={props.busy} options={options ?? core.normalizeOfficialSetupOptions()} windows={core.runtimePackageIsWindows(environment?.os)}
+    <ExistingModelPanel compact language={props.language} desktop={props.desktop} runtime={runtime} runtimeVersion={props.guide.readyRuntime?.runtimeVersion} shapeEngineVersions={props.guide.readyRuntime?.shapeEngineVersions} hasVisionReader={props.guide.readyRuntime?.hasVisionReader} busy={props.busy} options={options ?? core.normalizeOfficialSetupOptions()} windows={core.runtimePackageIsWindows(environment?.os)}
       onChooseDirectory={props.onChooseDirectory} onChooseFile={props.onChooseFile}
       onSetup={request => props.onPrepareModel(request)} onOrcaImport={props.onOrcaImport}
       onStarted={(task, chosen) => { if (!task) return; props.onProgress({ setupTaskId: task.id, ...(chosen.family !== 'orca' && core.MODEL_CATALOG.some(model => model.family === chosen.family) ? { selection: { family: chosen.family, quant: chosen.quant, context: chosen.context, images: false } } : {}) }); }}/>
