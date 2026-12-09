@@ -483,6 +483,7 @@ pub async fn augment_local_metrics(base_url: &str, metrics: &mut Value) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(unix)]
     use std::fs;
 
     // RAPL fixtures use the Linux directory layout (`intel-rapl:0`), and Windows rejects
