@@ -1547,6 +1547,16 @@ pub(super) fn dsv41_file_allowed(relative: &str) -> bool {
     matches!(relative, "strata-dsv41" | "strata-dsv41.exe") || engine_file_allowed(relative)
 }
 
+/// The Qwen4 shape engine (`strata-q4-lite`) package: the engine's file rules plus `metal/`
+/// (Apple Silicon MSL kernels/data), `sycl/` (Intel SYCL runtime files), and `strata-q4-lite(.exe)`.
+/// Every extracted file is still verified against the Ed25519-signed `engine-component.json`.
+pub(super) fn q4_lite_file_allowed(relative: &str) -> bool {
+    matches!(relative, "strata-q4-lite" | "strata-q4-lite.exe")
+        || relative.starts_with("metal/")
+        || relative.starts_with("sycl/")
+        || engine_file_allowed(relative)
+}
+
 /// Safe extraction of a flat component package; `allowed` names the runtime files it may hold.
 pub(super) fn extract_package_files(
     archive: &Path,

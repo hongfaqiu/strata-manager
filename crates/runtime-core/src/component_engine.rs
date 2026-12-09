@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 
 pub const REFERENCE_PREFIX: &str = "component:";
 const COMPONENT_ID: &str = "strata-engine";
-const SHAPE_Q4_LITE_ID: &str = "strata-q4-lite";
-const SHAPE_Q4_LITE_NAME: &str = "q4_lite";
+pub const SHAPE_Q4_LITE_ID: &str = "strata-q4-lite";
+pub const SHAPE_Q4_LITE_NAME: &str = "q4_lite";
 /// Upstream shape engine directories probed during runtime discovery (`qwen4` -> `q4_lite`,
 /// `ling32` -> `ling32`).
 pub const KNOWN_SHAPES: &[&str] = &[SHAPE_Q4_LITE_NAME, "ling32"];
@@ -367,7 +367,7 @@ fn shape_missing_reason(component_id: &str, detail: &str) -> String {
     )
 }
 
-fn resolve_shape_in(
+pub fn resolve_shape_in(
     components: &Path,
     component_id: &str,
     shape: &str,

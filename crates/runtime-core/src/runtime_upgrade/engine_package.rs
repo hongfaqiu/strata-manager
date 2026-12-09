@@ -71,9 +71,11 @@ fn token(value: &str) -> bool {
 pub const ENGINE_PACKAGE_PREFIX: &str = "strata-engine-";
 /// Archive name prefix of the DeepSeek-V4.1 engine packages (feed member `dsv41`, 0.2.5+).
 pub const DSV41_PACKAGE_PREFIX: &str = "strata-dsv41-";
+/// Archive name prefix of the Qwen4 shape engine (`strata-q4-lite`) packages (`shape_engines`, 0.2.26+).
+pub const Q4_LITE_PACKAGE_PREFIX: &str = "strata-q4-lite-";
 
 /// Parse an upstream component engine file name. Only the exact shape is accepted.
-/// Only `strata-engine-*`: a DeepSeek package never counts as a Strata engine.
+/// Only `strata-engine-*`: a DeepSeek or shape package never counts as a Strata engine.
 pub fn parse_package_name(name: &str) -> Option<PackageName> {
     parse_prefixed_package_name(name, ENGINE_PACKAGE_PREFIX)
 }
@@ -81,6 +83,11 @@ pub fn parse_package_name(name: &str) -> Option<PackageName> {
 /// `strata-dsv41-<ver>-<platform>-<backend>-<variant>.tar.gz`, the same shape as the engine's.
 pub fn parse_dsv41_package_name(name: &str) -> Option<PackageName> {
     parse_prefixed_package_name(name, DSV41_PACKAGE_PREFIX)
+}
+
+/// `strata-q4-lite-<ver>-<platform>-<backend>[-<variant>].tar.gz`, the Qwen4 shape engine package.
+pub fn parse_q4_lite_package_name(name: &str) -> Option<PackageName> {
+    parse_prefixed_package_name(name, Q4_LITE_PACKAGE_PREFIX)
 }
 
 fn parse_prefixed_package_name(name: &str, prefix: &str) -> Option<PackageName> {
@@ -127,6 +134,18 @@ pub fn manager_variant(backend: &str, variant: &str) -> Option<&'static str> {
         ("metal", "") => "metal",
         _ => return None,
     })
+}
+
+/// Variant identifier for a `q4_lite` shape engine package (includes Intel SYCL builds).
+pub fn shape_variant(backend: &str, variant: &str) -> Option<&'static str> {
+    if let Some(variant) = manager_variant(backend, variant) {
+        return Some(variant);
+    }
+    match (backend, variant) {
+        ("sycl", "") => Some("sycl"),
+        ("sycl", "port") => Some("sycl-port"),
+        _ => None,
+    }
 }
 
 /// The feed platform of this build, if upstream publishes engines for it.
@@ -380,7 +399,8 @@ pub fn package_file_name(value: &str) -> Option<&str> {
         return None;
     }
     let component = (value.starts_with(ENGINE_PACKAGE_PREFIX)
-        || value.starts_with(DSV41_PACKAGE_PREFIX))
+        || value.starts_with(DSV41_PACKAGE_PREFIX)
+        || value.starts_with(Q4_LITE_PACKAGE_PREFIX))
         && value.ends_with(".tar.gz");
     (component || legacy_variant(value).is_some()).then_some(value)
 }
@@ -486,6 +506,45 @@ pub fn foreign_feed_tags(feed: &Value, current_tag: &str) -> Result<Vec<String>,
     Ok(tags.into_iter().collect())
 }
 
+/// Older official tags named by `shape_engines.packages` for `q4_lite` on `platform`.
+/// Scoped to `q4_lite` + `platform` so unrelated shapes (e.g. `hy4`, `ling32`) never
+/// trigger extra GitHub API calls or exceed [`MAX_FOREIGN_FEED_RELEASES`].
+pub fn foreign_shape_feed_tags(
+    feed: &Value,
+    current_tag: &str,
+    platform: &str,
+) -> Result<Vec<String>, String> {
+    let mut tags = BTreeSet::new();
+    for package in feed["shape_engines"]["packages"]
+        .as_array()
+        .into_iter()
+        .flatten()
+    {
+        if package["shape"].as_str() != Some(crate::component_engine::SHAPE_Q4_LITE_NAME)
+            || package["platform"].as_str() != Some(platform)
+        {
+            continue;
+        }
+        let Some(url) = package["url"].as_str() else {
+            continue;
+        };
+        let Some(location) = feed_package_location(url, current_tag) else {
+            continue;
+        };
+        if location.tag != current_tag {
+            tags.insert(location.tag);
+        }
+    }
+    if tags.len() > MAX_FOREIGN_FEED_RELEASES {
+        return Err(format!(
+            "签名 feed 的形状引擎指向过多历史发布（{}），已拒绝 / The signed feed's shape engines point at too many other releases ({})",
+            tags.len(),
+            tags.len()
+        ));
+    }
+    Ok(tags.into_iter().collect())
+}
+
 /// Engine packages for `platform` listed by a verified feed and actually attached to the release.
 /// GitHub's own digest and size must equal the signed feed's, so neither source alone decides.
 pub fn feed_assets(
@@ -584,6 +643,57 @@ pub fn dsv41_feed_assets_from(
     Ok(supported)
 }
 
+/// Verified `shape_engines.packages` entries for `q4_lite` on `platform`, checked against
+/// GitHub release assets on `tag` (or `other_releases` for cross-tag URLs). Other shapes
+/// (e.g. `hy4`) are ignored. Duplicate `(version, platform, backend, variant)` entries are refused.
+pub fn shape_engine_assets(
+    feed: &Value,
+    release: &Value,
+    tag: &str,
+    platform: &str,
+) -> Result<Vec<RuntimeReleaseAsset>, String> {
+    shape_engine_assets_from(feed, release, tag, platform, &BTreeMap::new())
+}
+
+/// Like [`shape_engine_assets`], resolving official absolute URLs via `other_releases`.
+pub fn shape_engine_assets_from(
+    feed: &Value,
+    release: &Value,
+    tag: &str,
+    platform: &str,
+    other_releases: &BTreeMap<String, Value>,
+) -> Result<Vec<RuntimeReleaseAsset>, String> {
+    let assets = member_assets_with(
+        feed,
+        "shape_engines",
+        Some(crate::component_engine::SHAPE_Q4_LITE_NAME),
+        parse_q4_lite_package_name,
+        shape_variant,
+        release,
+        tag,
+        platform,
+        other_releases,
+    )?;
+    let mut seen = BTreeSet::new();
+    for asset in &assets {
+        let Some(parsed) = parse_q4_lite_package_name(&asset.name) else {
+            continue;
+        };
+        if !seen.insert((
+            parsed.version,
+            parsed.platform,
+            parsed.backend,
+            parsed.variant,
+        )) {
+            return Err(format!(
+                "签名 feed 的 strata-q4-lite 形状引擎条目重复：{} / The signed feed lists a strata-q4-lite shape engine twice",
+                asset.name
+            ));
+        }
+    }
+    Ok(assets)
+}
+
 fn release_attached_assets(release: &Value) -> BTreeMap<&str, &Value> {
     release["assets"]
         .as_array()
@@ -597,6 +707,31 @@ fn member_assets(
     feed: &Value,
     member: &str,
     parse: fn(&str) -> Option<PackageName>,
+    release: &Value,
+    tag: &str,
+    platform: &str,
+    other_releases: &BTreeMap<String, Value>,
+) -> Result<Vec<RuntimeReleaseAsset>, String> {
+    member_assets_with(
+        feed,
+        member,
+        None,
+        parse,
+        manager_variant,
+        release,
+        tag,
+        platform,
+        other_releases,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn member_assets_with(
+    feed: &Value,
+    member: &str,
+    expected_shape: Option<&str>,
+    parse: fn(&str) -> Option<PackageName>,
+    variant_map: fn(&str, &str) -> Option<&'static str>,
     release: &Value,
     tag: &str,
     platform: &str,
@@ -618,6 +753,11 @@ fn member_assets(
     };
     let mut assets = Vec::new();
     for package in feed[member]["packages"].as_array().into_iter().flatten() {
+        if let Some(shape) = expected_shape {
+            if package["shape"].as_str() != Some(shape) {
+                continue;
+            }
+        }
         if package["platform"].as_str() != Some(platform) {
             continue;
         }
@@ -631,11 +771,14 @@ fn member_assets(
         let Some(parsed) = parse(name) else {
             continue;
         };
-        let (Some(version), Some(backend), Some(variant)) = (
-            package["version"].as_str(),
-            package["backend"].as_str(),
-            package["variant"].as_str(),
-        ) else {
+        let variant = match package.get("variant") {
+            None | Some(Value::Null) => "",
+            Some(Value::String(s)) => s.as_str(),
+            Some(_) => continue,
+        };
+        let (Some(version), Some(backend)) =
+            (package["version"].as_str(), package["backend"].as_str())
+        else {
             continue;
         };
         if package["format"].as_str() != Some("tar.gz")
@@ -646,7 +789,7 @@ fn member_assets(
         {
             continue;
         }
-        let Some(manager) = manager_variant(backend, variant) else {
+        let Some(manager) = variant_map(backend, variant) else {
             continue;
         };
         let (Some(size), Some(sha256), Some(manifest_sha256), Some(installed_bytes)) = (
@@ -703,6 +846,14 @@ fn member_assets(
                 .filter_map(|a| a.as_str().map(str::to_owned))
                 .take(32)
                 .collect(),
+            min_runtime: package["min_runtime"]
+                .as_str()
+                .filter(|v| {
+                    v.len() <= 32
+                        && v.split('.')
+                            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                })
+                .map(str::to_owned),
             match_reason: None,
         });
     }
@@ -757,6 +908,40 @@ pub fn verify_manifest_bytes(
     asset: &RuntimeReleaseAsset,
     platform: &str,
 ) -> Result<BTreeMap<String, (String, u64)>, String> {
+    // The DeepSeek package's manifest is an engine component too (id "strata-engine").
+    let parsed = parse_package_name(&asset.name)
+        .or_else(|| parse_dsv41_package_name(&asset.name))
+        .ok_or("引擎包名称无效 / Invalid package name")?;
+    verify_manifest_bytes_for(bytes, asset, platform, "strata-engine", None, &parsed)
+}
+
+/// Check a signed `strata-q4-lite` shape engine manifest against the feed and its own Ed25519
+/// signature. Rejects main-engine manifests and any other shape.
+pub fn verify_shape_manifest_bytes(
+    bytes: &[u8],
+    asset: &RuntimeReleaseAsset,
+    platform: &str,
+) -> Result<BTreeMap<String, (String, u64)>, String> {
+    let parsed = parse_q4_lite_package_name(&asset.name)
+        .ok_or("形状引擎包名称无效 / Invalid shape engine package name")?;
+    verify_manifest_bytes_for(
+        bytes,
+        asset,
+        platform,
+        crate::component_engine::SHAPE_Q4_LITE_ID,
+        Some(crate::component_engine::SHAPE_Q4_LITE_NAME),
+        &parsed,
+    )
+}
+
+fn verify_manifest_bytes_for(
+    bytes: &[u8],
+    asset: &RuntimeReleaseAsset,
+    platform: &str,
+    expected_id: &str,
+    expected_shape: Option<&str>,
+    parsed: &PackageName,
+) -> Result<BTreeMap<String, (String, u64)>, String> {
     let expected = asset
         .manifest_sha256
         .as_deref()
@@ -778,11 +963,18 @@ pub fn verify_manifest_bytes(
     let mut payload = String::new();
     canonical_json(&body, &mut payload)?;
     verify_signature(&signature, payload.as_bytes(), "引擎清单")?;
-    // The DeepSeek package's manifest is an engine component too (id "strata-engine").
-    let parsed = parse_package_name(&asset.name)
-        .or_else(|| parse_dsv41_package_name(&asset.name))
-        .ok_or("引擎包名称无效 / Invalid package name")?;
-    if manifest["id"].as_str() != Some("strata-engine")
+    let shape_ok = match expected_shape {
+        Some(shape) => {
+            let name_ok = match manifest.get("name") {
+                None | Some(Value::Null) => true,
+                Some(v) => v.as_str() == Some(expected_id),
+            };
+            manifest["shape"].as_str() == Some(shape) && name_ok
+        }
+        None => true,
+    };
+    if manifest["id"].as_str() != Some(expected_id)
+        || !shape_ok
         || manifest["schema_version"].as_u64() != Some(2)
         || manifest["platform"].as_str() != Some(platform)
         || manifest["version"].as_str() != asset.engine_version.as_deref()
@@ -825,6 +1017,48 @@ pub fn verify_extracted(
     platform: &str,
     check: &dyn Fn() -> Result<(), String>,
 ) -> Result<(), String> {
+    verify_extracted_with(
+        root,
+        extracted,
+        asset,
+        platform,
+        check,
+        verify_manifest_bytes,
+    )
+}
+
+/// After a safe extraction of a `strata-q4-lite` shape engine: verifies the shape manifest
+/// (`id == "strata-q4-lite"`, `shape == "q4_lite"`) and every extracted file's SHA-256.
+pub fn verify_shape_extracted(
+    root: &Path,
+    extracted: &[String],
+    asset: &RuntimeReleaseAsset,
+    platform: &str,
+    check: &dyn Fn() -> Result<(), String>,
+) -> Result<(), String> {
+    verify_extracted_with(
+        root,
+        extracted,
+        asset,
+        platform,
+        check,
+        verify_shape_manifest_bytes,
+    )
+}
+
+/// Parsed signed manifest: relative path -> (sha256, size in bytes).
+type ManifestFiles = BTreeMap<String, (String, u64)>;
+/// Signature of a `engine-component.json` verifier.
+type ManifestVerifier = fn(&[u8], &RuntimeReleaseAsset, &str) -> Result<ManifestFiles, String>;
+
+fn verify_extracted_with(
+    root: &Path,
+    extracted: &[String],
+    asset: &RuntimeReleaseAsset,
+    platform: &str,
+    check: &dyn Fn() -> Result<(), String>,
+    verify_manifest: ManifestVerifier,
+) -> Result<(), String> {
     let mut manifest = Vec::new();
     File::open(root.join(MANIFEST_NAME))
         .map_err(|_| {
@@ -834,7 +1068,7 @@ pub fn verify_extracted(
         .take(MAX_MANIFEST_BYTES + 1)
         .read_to_end(&mut manifest)
         .map_err(|e| e.to_string())?;
-    let files = verify_manifest_bytes(&manifest, asset, platform)?;
+    let files = verify_manifest(&manifest, asset, platform)?;
     let present: BTreeSet<&str> = extracted
         .iter()
         .map(String::as_str)
@@ -1746,5 +1980,165 @@ mod tests {
                 .unwrap_err()
                 .contains("不一致")
         );
+    }
+
+    /// Real upstream v0.2.29 signed feed + v0.2.29/v0.2.28 GitHub release metadata +
+    /// real signed `strata-q4-lite-0.1.77-macos-arm64-metal.tar.gz` manifest.
+    const FEED_0229: &[u8] = include_bytes!("fixtures/strata-feed-v0.2.29.json");
+    const FEED_0229_SIG: &[u8] = include_bytes!("fixtures/strata-feed-v0.2.29.json.sig");
+    const RELEASE_0229: &str = include_str!("fixtures/release-v0.2.29.json");
+    const RELEASE_0228: &str = include_str!("fixtures/release-v0.2.28.json");
+    const Q4_LITE_MACOS_MANIFEST: &[u8] =
+        include_bytes!("fixtures/manifest-q4-lite-macos-metal.json");
+    const ENGINE_MACOS_MANIFEST: &[u8] =
+        include_bytes!("fixtures/manifest-macos-arm64-metal-0.1.47.json");
+    const NOW_0229: u64 = 1_796_000_000_000;
+
+    #[test]
+    fn real_v0_2_29_feed_selects_q4_lite_packages_and_rejects_other_shapes() {
+        let feed = verify_feed(FEED_0229, FEED_0229_SIG, None, NOW_0229).unwrap();
+        let release_29: Value = serde_json::from_str(RELEASE_0229).unwrap();
+        let release_28: Value = serde_json::from_str(RELEASE_0228).unwrap();
+        let mut others = BTreeMap::new();
+        others.insert("v0.2.28".to_owned(), release_28);
+
+        // Foreign tag discovery is scoped to q4_lite + platform (no hy4/ling32/inkling2 tags).
+        assert_eq!(
+            foreign_shape_feed_tags(&feed, "v0.2.29", "macos-arm64").unwrap(),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            foreign_shape_feed_tags(&feed, "v0.2.29", "windows-x86_64").unwrap(),
+            vec!["v0.2.27", "v0.2.28"]
+        );
+        assert_eq!(
+            foreign_shape_feed_tags(&feed, "v0.2.29", "linux-x86_64").unwrap(),
+            vec!["v0.2.26", "v0.2.28"]
+        );
+
+        // macOS ARM64: bare-name URL on v0.2.29 -> metal 0.1.77 only, no hy4.
+        let mac = shape_engine_assets(&feed, &release_29, "v0.2.29", "macos-arm64").unwrap();
+        assert_eq!(mac.len(), 1);
+        assert_eq!(
+            mac[0].name,
+            "strata-q4-lite-0.1.77-macos-arm64-metal.tar.gz"
+        );
+        assert_eq!(
+            mac[0].url,
+            "https://github.com/Niko1221/Strata/releases/download/v0.2.29/strata-q4-lite-0.1.77-macos-arm64-metal.tar.gz"
+        );
+        assert_eq!(mac[0].variant, "metal");
+        assert_eq!(mac[0].engine_version.as_deref(), Some("0.1.77"));
+
+        // Windows x86_64 with v0.2.28 cross-tag release: current-tag CUDA 12/13 + SYCL port,
+        // plus cross-tag v0.2.28 HIP rdna2/rdna3/rx9070. Other shapes (hy4, ling32, inkling2) excluded.
+        let win =
+            shape_engine_assets_from(&feed, &release_29, "v0.2.29", "windows-x86_64", &others)
+                .unwrap();
+        let win_variants: BTreeSet<_> = win.iter().map(|a| a.variant.as_str()).collect();
+        assert_eq!(
+            win_variants,
+            BTreeSet::from([
+                "cuda12",
+                "cuda13",
+                "hip",
+                "hip-rdna2",
+                "hip-rdna3",
+                "sycl-port"
+            ])
+        );
+        assert!(win
+            .iter()
+            .all(|a| a.name.starts_with(Q4_LITE_PACKAGE_PREFIX)));
+        assert!(win.iter().any(|a| a.variant == "hip-rdna3"
+            && a.url.contains(
+                "/releases/download/v0.2.28/strata-q4-lite-0.1.76-windows-x86_64-hip-rdna3.tar.gz"
+            )));
+
+        // Linux x86_64 with v0.2.28 cross-tag release.
+        let linux =
+            shape_engine_assets_from(&feed, &release_29, "v0.2.29", "linux-x86_64", &others)
+                .unwrap();
+        let linux_variants: BTreeSet<_> = linux.iter().map(|a| a.variant.as_str()).collect();
+        assert_eq!(
+            linux_variants,
+            BTreeSet::from([
+                "cuda12",
+                "cuda13",
+                "hip",
+                "hip-halo",
+                "hip-rx6000",
+                "hip-rx7900",
+                "sycl-port"
+            ])
+        );
+
+        // Unsupported platform returns empty cleanly.
+        assert!(
+            shape_engine_assets(&feed, &release_29, "v0.2.29", "freebsd-x86_64")
+                .unwrap()
+                .is_empty()
+        );
+
+        // Main engine / dsv41 assets never include q4_lite packages.
+        let main_win = feed_assets(&feed, &release_29, "v0.2.29", "windows-x86_64").unwrap();
+        assert!(main_win
+            .iter()
+            .all(|a| !a.name.starts_with(Q4_LITE_PACKAGE_PREFIX)));
+    }
+
+    #[test]
+    fn shape_manifest_verification_accepts_real_q4_lite_and_rejects_cross_id_manifests() {
+        let feed = verify_feed(FEED_0229, FEED_0229_SIG, None, NOW_0229).unwrap();
+        let release_29: Value = serde_json::from_str(RELEASE_0229).unwrap();
+        let mac_asset = shape_engine_assets(&feed, &release_29, "v0.2.29", "macos-arm64")
+            .unwrap()
+            .pop()
+            .unwrap();
+
+        // Real signed strata-q4-lite manifest verifies cleanly.
+        let files =
+            verify_shape_manifest_bytes(Q4_LITE_MACOS_MANIFEST, &mac_asset, "macos-arm64").unwrap();
+        assert!(files.contains_key("strata"));
+        assert!(files.contains_key("BUILD.json"));
+        assert!(files.contains_key("metal/kernels/moe.metal"));
+
+        // Passing a real strata-engine manifest as q4_lite MUST be rejected.
+        let fake_q4_asset_with_engine_manifest = RuntimeReleaseAsset {
+            name: "strata-q4-lite-0.1.47-macos-arm64-metal.tar.gz".into(),
+            url: official_download_url("v0.2.2", "strata-q4-lite-0.1.47-macos-arm64-metal.tar.gz"),
+            size: 5_133_090,
+            sha256: "0".repeat(64),
+            variant: "metal".into(),
+            engine_version: Some("0.1.47".into()),
+            manifest_sha256: Some(format!("{:x}", Sha256::digest(ENGINE_MACOS_MANIFEST))),
+            installed_bytes: Some(16_000_000),
+            ..Default::default()
+        };
+        assert!(verify_shape_manifest_bytes(
+            ENGINE_MACOS_MANIFEST,
+            &fake_q4_asset_with_engine_manifest,
+            "macos-arm64"
+        )
+        .is_err());
+
+        // Vice versa: passing the real strata-q4-lite manifest as a main strata-engine MUST be rejected.
+        let fake_engine_asset_with_q4_manifest = RuntimeReleaseAsset {
+            name: "strata-engine-0.1.77-macos-arm64-metal.tar.gz".into(),
+            url: official_download_url("v0.2.29", "strata-engine-0.1.77-macos-arm64-metal.tar.gz"),
+            size: mac_asset.size,
+            sha256: mac_asset.sha256.clone(),
+            variant: "metal".into(),
+            engine_version: Some("0.1.77".into()),
+            manifest_sha256: mac_asset.manifest_sha256.clone(),
+            installed_bytes: mac_asset.installed_bytes,
+            ..Default::default()
+        };
+        assert!(verify_manifest_bytes(
+            Q4_LITE_MACOS_MANIFEST,
+            &fake_engine_asset_with_q4_manifest,
+            "macos-arm64"
+        )
+        .is_err());
     }
 }

@@ -17,9 +17,19 @@ pub struct GpuProbe {
     pub amd_gfx: Vec<String>,
     /// An Intel discrete GPU (Arc A/B-series, Arc Pro, Data Center GPU) is present.
     pub intel_discrete: bool,
-    /// Windows: every real display adapter is Intel (integrated graphics or Arc). Upstream
-    /// publishes no Windows Intel (SYCL) engine, so such a computer has no official package.
+    /// Windows: every real display adapter is Intel (integrated graphics or Arc).
     pub intel_only: bool,
+    /// The Intel discrete GPU's exact chip id was read (e.g. `bmg-g31`), so a chip-specific
+    /// package may be matched. Stays `false` when only "an Intel discrete GPU is present" is
+    /// known, and chip-exclusive packages (Arc Pro B70/B65 = `bmg-g31`) are then not offered.
+    pub intel_archs: Vec<String>,
+}
+
+impl GpuProbe {
+    /// Whether the host's Intel chip id is known well enough to match chip-exclusive packages.
+    pub fn intel_arch_verified(&self) -> bool {
+        !self.intel_archs.is_empty()
+    }
 }
 
 fn version_key(value: &str) -> Vec<u32> {
@@ -126,14 +136,18 @@ fn kfd_gfx(root: &Path) -> Vec<String> {
 /// Linux DRM cards (`/sys/class/drm/cardN/device`): an Intel (vendor 0x8086) display device
 /// off the root bus. Intel integrated graphics always sit at 0000:00:02.0; Arc cards hang
 /// behind a PCIe bridge, so their bus is never 00.
-fn drm_intel_discrete(root: &Path) -> bool {
+/// Intel discrete cards on Linux, as driver architecture tags (`bmg-g31` for Arc Pro B70/B65),
+/// read from each card's PCI device id. Cards whose id is not in [`INTEL_PCI_ARCHS`] still count
+/// as Intel discrete but contribute no tag, so chip-exclusive packages stay unoffered.
+fn drm_intel_archs(root: &Path) -> Vec<String> {
     let Ok(cards) = fs::read_dir(root) else {
-        return false;
+        return Vec::new();
     };
-    cards.take(64).flatten().any(|card| {
+    let mut found = Vec::new();
+    for card in cards.take(64).flatten() {
         let name = card.file_name().to_string_lossy().into_owned();
         if !name.starts_with("card") || name.contains('-') {
-            return false;
+            continue;
         }
         let device = card.path().join("device");
         let vendor = fs::read_to_string(device.join("vendor")).unwrap_or_default();
@@ -141,9 +155,29 @@ fn drm_intel_discrete(root: &Path) -> bool {
             .ok()
             .and_then(|path| path.file_name().map(|n| n.to_string_lossy().into_owned()))
             .unwrap_or_default();
-        intel_discrete_pci(vendor.trim(), &address)
-    })
+        if !intel_discrete_pci(vendor.trim(), &address) {
+            continue;
+        }
+        let device_id = fs::read_to_string(device.join("device"))
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase();
+        found.push(
+            INTEL_PCI_ARCHS
+                .iter()
+                .find(|(id, _)| *id == device_id)
+                .map(|(_, arch)| (*arch).to_owned())
+                .unwrap_or_else(|| "intel-arc".to_owned()),
+        );
+    }
+    found.sort();
+    found.dedup();
+    found
 }
+
+/// Intel PCI device id -> upstream driver architecture tag, for the discrete families upstream
+/// publishes. Only Battlemage G31 (Arc Pro B70 / B65) has a chip-exclusive package today.
+pub const INTEL_PCI_ARCHS: &[(&str, &str)] = &[("0xe211", "bmg-g31")];
 
 /// Vendor `0x8086` at a PCI address (`0000:03:00.0`) whose bus is not `00`.
 pub fn intel_discrete_pci(vendor: &str, address: &str) -> bool {
@@ -249,7 +283,9 @@ pub fn probe_host() -> GpuProbe {
             probe.amd_gfx = parse_rocminfo(&text);
         }
     }
-    probe.intel_discrete = drm_intel_discrete(Path::new("/sys/class/drm"));
+    let intel_archs = drm_intel_archs(Path::new("/sys/class/drm"));
+    probe.intel_discrete = !intel_archs.is_empty();
+    probe.intel_archs = intel_archs;
     #[cfg(windows)]
     if let Some(names) = crate::display_adapters::windows_gpu_names() {
         if probe.amd_gfx.is_empty() {
@@ -532,6 +568,7 @@ mod tests {
             variant: variant.into(),
             archs: archs.iter().map(|a| (*a).to_owned()).collect(),
             nvidia_min_driver: driver.map(str::to_owned),
+            min_runtime: None,
             ..Default::default()
         }
     }
@@ -814,9 +851,20 @@ mod tests {
             let drm = root.path().join("drm/card1");
             fs::create_dir_all(&drm).unwrap();
             std::os::unix::fs::symlink(&pci, drm.join("device")).unwrap();
-            assert!(drm_intel_discrete(&root.path().join("drm")));
+            assert!(!drm_intel_archs(&root.path().join("drm")).is_empty());
+            // B70/B65 (Battlemage G31) identifies itself, so a chip-exclusive package can match.
+            fs::write(pci.join("device"), "0xe211\n").unwrap();
+            assert_eq!(
+                drm_intel_archs(&root.path().join("drm")),
+                vec!["bmg-g31".to_owned()]
+            );
+            fs::write(pci.join("device"), "0x56a0\n").unwrap();
+            assert_eq!(
+                drm_intel_archs(&root.path().join("drm")),
+                vec!["intel-arc".to_owned()]
+            );
         }
-        assert!(!drm_intel_discrete(&root.path().join("missing")));
+        assert!(drm_intel_archs(&root.path().join("missing")).is_empty());
     }
 
     #[test]

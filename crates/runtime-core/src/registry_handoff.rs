@@ -40,6 +40,7 @@ pub(super) fn allowed_while_deferred(method: &str, params: &Value) -> bool {
             | "has_api_key"
             | "environment_info"
             | "managed_python_status"
+            | "shape_engine_status_v1"
             | "get_background_policy"
             | "runtime_upgrade_status"
             | "tuning_status"
