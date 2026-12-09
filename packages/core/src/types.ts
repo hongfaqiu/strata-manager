@@ -29,6 +29,8 @@ export interface LocalCandidate {
   runtimeVersion?: string;
   /** Strata release the folder was installed from (v0.2.2), when it records one. */
   releaseVersion?: string;
+  /** Installed shape engine versions keyed by shape name (e.g. `q4_lite` -> `"0.1.75.1"`). */
+  shapeEngineVersions?: Record<string, string>;
   source?: string;
   availability?: 'ready' | 'repair';
   pid?: number;

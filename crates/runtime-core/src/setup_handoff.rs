@@ -738,6 +738,7 @@ fn find_and_register(
         reason: None,
         runtime_version: None,
         release_version: None,
+        shape_engine_versions: Default::default(),
         source: None,
         availability: None,
         pid: None,

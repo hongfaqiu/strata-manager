@@ -122,6 +122,7 @@ mod tests {
                 managed: true,
             },
             dsv41_version: None,
+            shape_engine_versions: Default::default(),
             has_vision_reader: true,
         }
     }

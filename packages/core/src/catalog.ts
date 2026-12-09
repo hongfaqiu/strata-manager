@@ -32,6 +32,13 @@ export interface CatalogQuantInfo {
   /** Extra disk written on this PC beyond the download (GB = 10^9 bytes), from upstream qwen4_family.GGUF_QUANTS[*].extra_gb (trunk view + iq_pack + MTP runtime). */
   extraDiskGB?: number;
 }
+export interface CatalogShapeEngine {
+  /** Upstream shape directory name under `<components>/shapes/<shape>`, e.g. `q4_lite`. */
+  shape: string;
+  /** User-facing component label, e.g. `strata-q4-lite`. */
+  label: string;
+}
+
 export interface CatalogModel {
   id: string;
   family: CatalogFamily;
@@ -42,6 +49,8 @@ export interface CatalogModel {
   snapshotDate: string;
   /** Minimum Strata engine version that can install/run this family (semver). */
   minEngine?: string;
+  /** Shape engine component that owns this family's `minEngine` gate instead of the main `strata-engine`. */
+  shapeEngine?: CatalogShapeEngine;
   /** Minimum Strata release (setup.py PRODUCT_VERSION, not the engine build) that ships this family's installer. */
   minRelease?: string;
   /** Fixed launch context (the installer accepts no other); the download page shows no context choice. */
@@ -135,6 +144,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
   { id: 'qwen4', family: 'qwen4', name: 'Qwen4-35B-A3B',
     quants: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS'],
     images: false, source: QWEN4_SOURCE, snapshotDate: '2026-12-04', minRelease: '0.2.26', minEngine: '0.1.74',
+    shapeEngine: { shape: 'q4_lite', label: 'strata-q4-lite' },
     quantInfo: {
       Compact: {
         // (11_489_329_152 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 24.278; ceil((11_489_329_152 + 11_520_226_288) / 1e9) = 24
@@ -313,25 +323,50 @@ export function isCatalogCombination(family: string, quant: string): boolean {
   return !!model?.quants.includes(quant);
 }
 
+export type ShapeEngineGate =
+  | {
+      shape: string;
+      label: string;
+      minEngine: string;
+      currentVersion: string;
+      ok: true;
+    }
+  | {
+      shape: string;
+      label: string;
+      minEngine: string;
+      currentVersion?: string;
+      ok: false;
+      reason: 'missing' | 'too-old';
+    };
+
+/**
+ * Shape engine gate for families backed by a separate shape engine (e.g. `qwen4` -> `strata-q4-lite`).
+ * Returns `null` for non-shape families or when no `minEngine` is declared.
+ */
+export function catalogShapeEngineGate(
+  family: string,
+  quant: string,
+  shapeEngineVersion?: string | null,
+): ShapeEngineGate | null {
+  const model = MODEL_CATALOG.find(entry => entry.family === family);
+  if (!model?.shapeEngine) return null;
+  const minEngine = model.quantInfo[quant]?.minEngine ?? model.minEngine;
+  if (!minEngine) return null;
+  const { shape, label } = model.shapeEngine;
+  const version = shapeEngineVersion?.trim() || undefined;
+  if (!version) return { shape, label, minEngine, ok: false, reason: 'missing' };
+  if (versionAtLeast(version, minEngine)) {
+    return { shape, label, minEngine, currentVersion: version, ok: true };
+  }
+  return { shape, label, minEngine, currentVersion: version, ok: false, reason: 'too-old' };
+}
+
 /** Engine gate for a family: null when none; ok=false when runtime is missing or too old. */
 export function catalogEngineGate(family: string, runtimeVersion?: string | null): { minEngine: string; ok: boolean } | null {
   const model = MODEL_CATALOG.find(entry => entry.family === family);
   if (!model?.minEngine) return null;
-  if (!runtimeVersion) return { minEngine: model.minEngine, ok: false };
-  const parts = (v: string) => v.trim().replace(/^v/i, '').split(/[.\-+_]/).filter(Boolean);
-  const left = parts(runtimeVersion), right = parts(model.minEngine);
-  for (let i = 0; i < Math.max(left.length, right.length); i++) {
-    const x = left[i], y = right[i];
-    if (x === undefined) return { minEngine: model.minEngine, ok: false };
-    if (y === undefined) return { minEngine: model.minEngine, ok: true };
-    const nx = /^\d+$/.test(x) ? Number(x) : NaN, ny = /^\d+$/.test(y) ? Number(y) : NaN;
-    if (!Number.isNaN(nx) && !Number.isNaN(ny)) {
-      if (nx !== ny) return { minEngine: model.minEngine, ok: nx > ny };
-      continue;
-    }
-    if (x !== y) return { minEngine: model.minEngine, ok: x > y };
-  }
-  return { minEngine: model.minEngine, ok: true };
+  return { minEngine: model.minEngine, ok: versionAtLeast(runtimeVersion, model.minEngine) };
 }
 
 /** Engine gate for a catalog quant: null when none; ok=false when runtime is missing or too old. */
@@ -339,21 +374,7 @@ export function catalogQuantEngineGate(family: string, quant: string, runtimeVer
   const model = MODEL_CATALOG.find(entry => entry.family === family);
   const minEngine = model?.quantInfo[quant]?.minEngine;
   if (!minEngine) return null;
-  if (!runtimeVersion) return { minEngine, ok: false };
-  const parts = (v: string) => v.trim().replace(/^v/i, '').split(/[.\-+_]/).filter(Boolean);
-  const left = parts(runtimeVersion), right = parts(minEngine);
-  for (let i = 0; i < Math.max(left.length, right.length); i++) {
-    const x = left[i], y = right[i];
-    if (x === undefined) return { minEngine, ok: false };
-    if (y === undefined) return { minEngine, ok: true };
-    const nx = /^\d+$/.test(x) ? Number(x) : NaN, ny = /^\d+$/.test(y) ? Number(y) : NaN;
-    if (!Number.isNaN(nx) && !Number.isNaN(ny)) {
-      if (nx !== ny) return { minEngine, ok: nx > ny };
-      continue;
-    }
-    if (x !== y) return { minEngine, ok: x > y };
-  }
-  return { minEngine, ok: true };
+  return { minEngine, ok: versionAtLeast(runtimeVersion, minEngine) };
 }
 
 /** Whether a model's context is locked to `fixedContext` on this Strata release (no `contextChoicesRelease`, or an older/unknown release). */
