@@ -498,6 +498,11 @@ fn existing_valid_package(
     Some(exe)
 }
 
+/// Callback that verifies an extracted shape package directory against its signed manifest.
+pub type ExtractVerifier<'a> = &'a dyn Fn(&Path, &[String]) -> Result<(), String>;
+/// Cancellation check invoked while a shape package is installed.
+pub type InstallCheck<'a> = &'a dyn Fn() -> Result<(), String>;
+
 /// Extract, verify, and atomically install a downloaded `strata-q4-lite` archive into
 /// `<components>/shapes/q4_lite/engine/<version>-<platform>-<backend>[-<variant>]/`.
 ///
@@ -510,8 +515,8 @@ pub fn install_archive(
     archive: &Path,
     asset: &RuntimeReleaseAsset,
     platform: &str,
-    verify: &dyn Fn(&Path, &[String]) -> Result<(), String>,
-    check: &dyn Fn() -> Result<(), String>,
+    verify: ExtractVerifier<'_>,
+    check: InstallCheck<'_>,
 ) -> Result<ShapeInstallOutcome, String> {
     check()?;
     let folder = folder_name(asset)?;

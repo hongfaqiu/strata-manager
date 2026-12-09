@@ -138,11 +138,14 @@ pub fn manager_variant(backend: &str, variant: &str) -> Option<&'static str> {
 
 /// Variant identifier for a `q4_lite` shape engine package (includes Intel SYCL builds).
 pub fn shape_variant(backend: &str, variant: &str) -> Option<&'static str> {
-    manager_variant(backend, variant).or_else(|| match (backend, variant) {
+    if let Some(variant) = manager_variant(backend, variant) {
+        return Some(variant);
+    }
+    match (backend, variant) {
         ("sycl", "") => Some("sycl"),
         ("sycl", "port") => Some("sycl-port"),
         _ => None,
-    })
+    }
 }
 
 /// The feed platform of this build, if upstream publishes engines for it.
@@ -1035,17 +1038,18 @@ pub fn verify_shape_extracted(
     )
 }
 
+/// Parsed signed manifest: relative path -> (sha256, size in bytes).
+type ManifestFiles = BTreeMap<String, (String, u64)>;
+/// Signature of a `engine-component.json` verifier.
+type ManifestVerifier = fn(&[u8], &RuntimeReleaseAsset, &str) -> Result<ManifestFiles, String>;
+
 fn verify_extracted_with(
     root: &Path,
     extracted: &[String],
     asset: &RuntimeReleaseAsset,
     platform: &str,
     check: &dyn Fn() -> Result<(), String>,
-    verify_manifest: fn(
-        &[u8],
-        &RuntimeReleaseAsset,
-        &str,
-    ) -> Result<BTreeMap<String, (String, u64)>, String>,
+    verify_manifest: ManifestVerifier,
 ) -> Result<(), String> {
     let mut manifest = Vec::new();
     File::open(root.join(MANIFEST_NAME))
