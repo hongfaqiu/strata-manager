@@ -58,6 +58,9 @@ const Dropdown = props => jsx('dropdown', props);
 const Checkbox = props => jsx('checkbox', props);
 const Segmented = props => jsx('segmented', props);
 
+// The keyed row component keeps its own input text (#260); the real one is covered by StartupArgumentValue.test.mjs.
+const rowExports = { StartupArgumentRow: props => jsx('startup-argument-row', props) };
+
 function renderPanel({ config, engineHelpFlags = null, initialNewFlag = '' }) {
   const states = [];
   let stateIndex = 0;
@@ -116,6 +119,7 @@ function renderPanel({ config, engineHelpFlags = null, initialNewFlag = '' }) {
       './ContextExtensionNotice': { ContextExtensionNotice: dummy('ctx-notice') },
       './GpuRolesEditor': { GpuRolesEditor: dummy('gpu-roles'), cardsFromEnvironment: () => [] },
       './StartupDraftingControl': { StartupDraftingControl: dummy('drafting-ctrl') },
+      './StartupArgumentRow': rowExports,
       '../useDraftGuard': { useDraftGuard: () => ({ request: fn => fn(), dialog: null }) },
       'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
     })[name] ?? {},
@@ -152,11 +156,14 @@ test('full engine argument list offers --draft, --draft-model and --draft-conf a
   const operandInput = nodes(tree).find(n => n.type === 'input' && n.props['aria-label'] === '新增参数值 1');
   assert.ok(operandInput, 'expected 1 operand input for --draft');
 
-  // Existing --draft row offers --draft in flag autocomplete and dflash2 in operand autocomplete.
-  const rowFlag = dropdowns.find(n => n.props.ariaLabel === '参数名称 3');
-  assert.ok(rowFlag.props.options.some(o => o.value === '--draft'));
-  const rowOperand = dropdowns.find(n => n.props.ariaLabel === '--draft 值 1');
-  assert.ok(rowOperand.props.options.some(o => o.value === 'dflash2'));
+  // Existing --draft row is keyed by its parameter and carries the row's choices: --draft names, dflash2 values.
+  const argumentList = nodes(tree).find(n => n.props?.className === 'startup-argument-list');
+  const draftRow = [...argumentList.props.children].find(n => n.props.row.key === 'flag:--draft');
+
+  assert.ok(draftRow, 'expected a row keyed by --draft');
+  assert.equal(draftRow.props.row.offset, 2);
+  assert.ok(draftRow.props.flagOptions.some(o => o.value === '--draft'));
+  assert.ok(draftRow.props.operandChoices.includes('dflash2'));
 });
 
 test('merges engine --help flags for non-DeepSeek configs while keeping DeepSeek isolated', () => {

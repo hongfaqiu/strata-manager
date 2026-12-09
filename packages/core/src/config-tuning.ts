@@ -435,6 +435,71 @@ export function startupArgumentRows(config: JsonObject): StartupArgRow[] {
   }
   return rows;
 }
+/** Stable React key of a full-argument-list row: a parameter's name, never its position. */
+export function startupArgumentRowKey(row: Pick<StartupArgRow, 'tokens'>): string {
+  const flag = flagOfGroup(row.tokens);
+  return flag ? `flag:${flag}` : `token:${row.tokens.join('\u0000')}`;
+}
+/**
+ * After an edit the list is read in its new order (`user_args` is always listed after `args`), but the user was editing
+ * one named parameter. Walk keyed rows in order and hand the new row of every parameter the edit touched the key of the
+ * row it replaced, so that parameter keeps its own row on screen (repeatable options pair up by occurrence).
+ */
+export function remapStartupArgRowKeys(previousKeys: readonly string[], nextKeys: readonly string[], touchedKeys: readonly string[] = []): string[] {
+  // A key on screen stays with its parameter: a value edit does not move the flag that names the row onto a
+  // neighbour, even when the parameters' listing order changes.
+  if (nextKeys.length === previousKeys.length && previousKeys.every(key => nextKeys.includes(key))) return [...nextKeys];
+  const available = new Map<string, number>();
+  for (const key of previousKeys) available.set(key, (available.get(key) ?? 0) + 1);
+  const result = [...nextKeys];
+  const seen = new Map<string, number>();
+  for (let index = 0; index < nextKeys.length; index++) {
+    const key = nextKeys[index]!;
+    const occurrence = seen.get(key) ?? 0;
+    seen.set(key, occurrence + 1);
+    if (occurrence < (available.get(key) ?? 0)) continue;
+    const alias = touchedKeys.find(candidate => !available.has(candidate));
+    if (alias === undefined) continue;
+    available.set(alias, 1);
+    result[index] = alias;
+  }
+  return result;
+}
+/** The stable row key of each option group in `tokens`: what an edit was told to touch. */
+export function startupArgTokenKeys(tokens: readonly string[], flags: Readonly<Record<string, number>>): string[] {
+  const keys: string[] = [];
+  for (let index = 0; index < tokens.length;) {
+    const known = Object.hasOwn(flags, tokens[index]!);
+    const arity = known ? flags[tokens[index]!]! : tokens[index]!.startsWith('--') && tokens[index + 1] !== undefined && !tokens[index + 1]!.startsWith('--') ? 1 : 0;
+    let length = 1;
+    while (length <= arity && tokens[index + length] !== undefined && !tokens[index + length]!.startsWith('--')) length++;
+    keys.push(startupArgumentRowKey({ tokens: tokens.slice(index, index + length) }));
+    index += length;
+  }
+  return keys;
+}
+/** A full-argument-list row as rendered: a stable `key` plus where the row currently sits in the effective list. */
+export interface StartupArgDisplayRow extends StartupArgRow { key: string }
+/**
+ * Full-argument-list rows with a stable key per parameter (#260). The rows themselves keep the exact effective order:
+ * an edit recorded in `user_args` is listed after `args`, and that reordering is expected. `touchedKeys` are the flags
+ * the last edit wrote; their rows take over the key of the row they replaced.
+ */
+export function startupArgDisplayRows(
+  config: JsonObject,
+  previousKeys: readonly string[] = [],
+  touchedKeys: readonly string[] = [],
+): StartupArgDisplayRow[] {
+  const rows = startupArgumentRows(config);
+  const keys = remapStartupArgRowKeys(previousKeys, rows.map(startupArgumentRowKey), touchedKeys);
+  return rows.map((row, index) => ({ ...row, key: keys[index]! }));
+}
+/** For a raw input value: the flag it names, `--flag=value` split apart, or nothing while it is not a flag yet. */
+export function startupArgFlagDraft(text: string): { flag: string; value?: string } | undefined {
+  const match = /^\s*(--[^\s=]+)(?:=([\s\S]*?))?\s*$/.exec(text);
+  if (!match) return undefined;
+  return match[2] === undefined ? { flag: match[1]! } : { flag: match[1]!, value: match[2] };
+}
 export function replaceStartupArgument(config: JsonObject, row: StartupArgRow, tokens: string[]): JsonObject {
   const flags = startupEngineFlagsFor(config);
   const rawArgs = rawStartupArgsOf(config);

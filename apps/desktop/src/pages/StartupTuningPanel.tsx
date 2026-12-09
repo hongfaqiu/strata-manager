@@ -14,6 +14,7 @@ import { StartupControlVector } from './StartupControlVector';
 import { ContextExtensionNotice } from './ContextExtensionNotice';
 import { GpuRolesEditor, cardsFromEnvironment } from './GpuRolesEditor';
 import { StartupDraftingControl } from './StartupDraftingControl';
+import { StartupArgumentRow } from './StartupArgumentRow';
 import './startup-tuning.css';
 import './setup-tuning-interactions.css';
 import { useDraftGuard, type SaveDraft } from '../useDraftGuard';
@@ -61,6 +62,13 @@ export function StartupTuningPanel({ profile, desktop, language, onError, onMess
   const [newFlag, setNewFlag] = useState(''); const [newOperands, setNewOperands] = useState<string[]>([]);
   const [customArity, setCustomArity] = useState(1);
   const [addedRow, setAddedRow] = useState<number>();
+  // Full argument list (#260): rows are keyed by parameter name. These remember the keys on screen before the last edit,
+  // which parameters it touched, which of their boxes was typed in (to keep its text) and a half-typed flag name.
+  const [argRowKeys, setArgRowKeys] = useState<string[]>([]);
+  const [argTouchedKeys, setArgTouchedKeys] = useState<string[]>([]);
+  const [argFocusKey, setArgFocusKey] = useState<Record<string, string>>({});
+  const [argKeptText, setArgKeptText] = useState<Record<string, string>>({});
+  const [addedKey, setAddedKey] = useState<string>();
   const environment = useQuery({ queryKey: ['environment'], queryFn: core.environmentInfo, enabled: desktop && !!profile?.managed, retry: false, staleTime: 30000 });
   // The 0.1.48 drafting threshold is an engine version (BUILD.json runtimeVersion), never the release tag.
   const installation = useQuery({ queryKey: ['runtime-installation'], queryFn: core.localRuntimeInstallation, enabled: desktop && !!profile?.installDir, retry: false, staleTime: 30000 });
@@ -89,8 +97,19 @@ export function StartupTuningPanel({ profile, desktop, language, onError, onMess
   useEffect(() => { onDirtyChange?.(changed); return () => onDirtyChange?.(false); }, [changed, onDirtyChange]);
   const disabled = saving || config.isFetching || !draft;
   const mutate = (operation: (data: JsonObject) => JsonObject, ignoreTreeIssues = false) => {
-    try { const next = operation(materialize(!ignoreTreeIssues)); setDraftConfig(next); setFieldEdits({}); setAddedRow(undefined); setError(''); setMessage(''); }
+    try {
+      const next = operation(materialize(!ignoreTreeIssues));
+      setDraftConfig(next); setFieldEdits({}); setAddedRow(undefined); setAddedKey(undefined); setArgTouchedKeys([]);
+      // Keep what was typed for the rows that are still there: an edit re-reads the same parameters under new keys.
+      keepTypedArgumentText(next);
+      setError(''); setMessage('');
+    }
     catch (failure) { setError(core.normalizeError(failure).message); }
+  };
+  const keepTypedArgumentText = (config: JsonObject) => {
+    const keys = new Set(core.startupArgDisplayRows(config).map(row => row.key));
+    setArgFocusKey(previous => Object.keys(previous).every(key => keys.has(key)) ? previous : Object.fromEntries(Object.entries(previous).filter(([key]) => keys.has(key))));
+    setArgKeptText(previous => Object.keys(previous).every(key => keys.has(key)) ? previous : Object.fromEntries(Object.entries(previous).filter(([key]) => keys.has(key))));
   };
   const selectView = (next: string) => {
     if (view === next || disabled) return;
@@ -181,8 +200,43 @@ export function StartupTuningPanel({ profile, desktop, language, onError, onMess
   });
   let preview = draft;
   if (draft) try { preview = materialize(false); } catch { /* Invalid input remains visible until corrected. */ }
-  let rows: core.StartupArgRow[] = []; let argumentError = '';
-  if (preview) try { rows = core.startupArgumentRows(preview); } catch (failure) { argumentError = core.normalizeError(failure).message; }
+  let argumentError = '';
+  const rows: core.StartupArgDisplayRow[] = preview ? core.startupArgDisplayRows(preview, argRowKeys, argTouchedKeys) : [];
+  if (preview) try { core.startupArgumentRows(preview); } catch (failure) { argumentError = core.normalizeError(failure).message; }
+  const rowKeys = rows.map(row => row.key);
+  if (rowKeys.join('\u0001') !== argRowKeys.join('\u0001')) setArgRowKeys(rowKeys);
+  /** An edit of one row: remember the keys on screen and the parameters it touches, then apply it. */
+  const editArgumentRow = (row: core.StartupArgDisplayRow, tokens: string[]) => {
+    setArgRowKeys(rowKeys);
+    setArgTouchedKeys(preview ? core.startupArgTokenKeys(tokens, core.startupEngineFlagsFor(preview)) : []);
+    setAddedRow(undefined);
+    mutate(data => core.replaceStartupArgument(data, row, tokens));
+  };
+  /**
+   * An edit made by typing in one of a row's boxes. Before it applies, the box's text is moved to the key the row will
+   * have (a name being changed renames the row, which otherwise starts blank), so the box keeps what the user typed.
+   */
+  const editArgumentToken = (row: core.StartupArgDisplayRow, box: 'name' | number, tokens: string[]) => {
+    const nextKey = tokens.length ? `flag:${(tokens[0] ?? '').split('=')[0]}` : row.key;
+    if (nextKey !== row.key) {
+      setArgFocusKey(previous => ({ ...previous, [nextKey]: box === 'name' ? 'name' : `value:${box}` }));
+      setArgKeptText(previous => {
+        if (!Object.hasOwn(previous, row.key)) return previous;
+        const next = { ...previous };
+        if (box === 'name') next[nextKey] = previous[row.key]!;
+        delete next[row.key];
+        return next;
+      });
+    }
+    editArgumentRow(row, tokens);
+  };
+  /** Text typed into a row's name box that is not a full flag yet (kept visible until it is). */
+  const keepArgumentText = (key: string, value: string) => setArgKeptText(previous => {
+    if (previous[key] === value) return previous;
+    const next = { ...previous };
+    if (value === '' || /^\s*--[^\s=]+/.test(value)) delete next[key]; else next[key] = value;
+    return next;
+  });
   const needle = search.trim().toLowerCase();
   const fieldValue = (field: StartupFieldSpec) => {
     if (Object.hasOwn(fieldEdits, field.key)) return fieldEdits[field.key]!;
@@ -237,8 +291,12 @@ export function StartupTuningPanel({ profile, desktop, language, onError, onMess
   const addStartupArgument = () => {
     const tokens = [newFlag, ...Array.from({ length: newArity }, (_, index) => newOperands[index]!)];
     let offset: number | undefined;
+    setArgRowKeys(rowKeys);
+    setArgTouchedKeys(preview ? core.startupArgTokenKeys(tokens, core.startupEngineFlagsFor(preview)) : []);
     mutate(data => { const result = core.addStartupArgument(data, tokens); offset = result.offset; return result.config; });
     if (offset !== undefined) setAddedRow(offset);
+    // The new row is marked by its parameter (an edit recorded in user_args lists it after args).
+    setAddedKey(tokens[0] ? `flag:${tokens[0]}` : undefined);
     setNewFlag(''); setNewOperands([]);
   };
   const title = zh ? '启动参数' : 'Startup parameters';
@@ -266,11 +324,14 @@ export function StartupTuningPanel({ profile, desktop, language, onError, onMess
               return <div className="st-field" key={field.key}><span className="st-label">{label}</span>{showParameterNames && <code>{field.key}</code>}<Dropdown editable={field.kind !== 'boolean'} ariaLabel={label} disabled={disabled} value={value} editableDisplayValue={field.kind === 'boolean' ? undefined : value} placeholder={zh ? '使用默认设置' : 'Use default'} options={choices} onValueChange={next => editField(field, next)}/>{core.STARTUP_FIELD_HINTS[field.key] && <small className="startup-field-hint">{zh ? core.STARTUP_FIELD_HINTS[field.key]!.zh : core.STARTUP_FIELD_HINTS[field.key]!.en}</small>}</div>;
             })}</div></section>;
           })}</div>
-          <details className="startup-tuning-group startup-arguments"><summary><span>{zh ? '完整引擎参数列表（args）' : 'Full engine argument list (args)'}</span><small>{rows.length}</small></summary><div className="startup-argument-list">{rows.map(row => {
+          <details className="startup-tuning-group startup-arguments"><summary><span>{zh ? '完整引擎参数列表（args）' : 'Full engine argument list (args)'}</span><small>{rows.length}</small></summary><div className="startup-argument-list">{rows.map((row, index) => {
             const field = core.STARTUP_TUNING_FIELDS.find(spec => spec.target === 'arg' && spec.key === row.tokens[0] && (!preview || core.startupFieldApplies(preview, spec)));
-            const operandChoices = preview && core.isDeepseek41Config(preview) && row.tokens[0] === '--mmap-experts' ? ['auto', 'off', 'on'] : row.tokens[0] === '--draft' && (!preview || !core.isDeepseek41Config(preview)) ? ['dflash2'] : field?.choices ?? [];
-            const updateToken = (index: number, value: string) => mutate(data => { const tokens = [...row.tokens]; tokens[index] = value; return core.replaceStartupArgument(data, row, tokens); });
-            return <div className={`startup-argument-row${addedRow === row.offset ? ' is-added' : ''}`} data-testid={addedRow === row.offset ? 'startup-argument-added' : undefined} key={row.offset}><span className="startup-argument-number">{row.offset + 1}</span><Dropdown editable ariaLabel={`${zh ? '参数名称' : 'Argument'} ${row.offset + 1}`} disabled={disabled} value={row.tokens[0]!} editableDisplayValue={row.tokens[0]!} options={flagOptions} onValueChange={value => updateToken(0, value)}/><div className="startup-argument-operands">{row.tokens.slice(1).map((token, index) => <Dropdown key={index} editable ariaLabel={`${row.tokens[0]} ${zh ? '值' : 'value'} ${index + 1}`} disabled={disabled} value={token} editableDisplayValue={token} options={operandChoices.map(value => ({ value, label: value }))} onValueChange={value => updateToken(index + 1, value)}/>)}{row.tokens.length === 1 && row.arity === 0 && <small>{row.known ? (zh ? '无值开关' : 'Flag without value') : (zh ? '自定义参数' : 'Custom token')}</small>}{row.tokens.length - 1 < row.arity && <button type="button" disabled={disabled} onClick={() => mutate(data => core.replaceStartupArgument(data, row, [...row.tokens, '']))}><Plus size={13}/>{zh ? '补充值' : 'Add operand'}</button>}</div><button className="startup-remove-value" type="button" disabled={disabled} aria-label={`${zh ? '移除参数' : 'Remove argument'} ${row.tokens[0]}`} onClick={() => mutate(data => core.replaceStartupArgument(data, row, []))}><Trash2 size={14}/></button></div>;
+            const operandChoices = preview && core.isDeepseek41Config(preview) && row.tokens[0] === '--mmap-experts' ? ['auto', 'off', 'on'] : row.tokens[0] === '--draft' && (!preview || !core.isDeepseek41Config(preview)) ? ['dflash2'] : [];
+            // Rows are keyed by the parameter they name, never by their position (#260): an edit may list the parameter
+            // after `args` (it is written to user_args), but it keeps its own row, its own text and the caret.
+            return <StartupArgumentRow key={row.key} row={row} index={index} zh={zh} disabled={disabled} added={row.key === addedKey || addedRow === row.offset}
+              flagOptions={flagOptions} operandChoices={operandChoices} fieldChoices={field?.choices ? [...field.choices] : []} keptText={argKeptText[row.key]} nameKey={argFocusKey[row.key]}
+              onTokens={tokens => editArgumentRow(row, tokens)} onToken={(box, tokens) => editArgumentToken(row, box, tokens)} onKeepText={value => keepArgumentText(row.key, value)}/>;
           })}</div><div className="startup-new-argument"><Dropdown editable ariaLabel={zh ? '新增参数名称' : 'New argument name'} disabled={disabled} value={newFlag} editableDisplayValue={newFlag} placeholder="--flag" options={flagOptions} onValueChange={value => { setNewFlag(value); setNewOperands([]); }}/>{!Object.hasOwn(engineFlags, newFlag) && <Dropdown ariaLabel={zh ? '自定义参数值数量' : 'Custom operand count'} disabled={disabled} value={String(customArity)} options={[0, 1, 2].map(value => ({ value: String(value), label: `${value} ${zh ? '个值' : 'operands'}` }))} onValueChange={value => setCustomArity(Number(value))}/>}{Array.from({ length: newArity }, (_, index) => <input className="st-input" key={index} aria-label={`${zh ? '新增参数值' : 'New operand'} ${index + 1}`} disabled={disabled} value={newOperands[index] ?? ''} onChange={event => setNewOperands(previous => { const next = [...previous]; next[index] = event.target.value; return next; })}/>)}<button type="button" disabled={disabled || !newFlag || (!!addTarget && newArity === 0) || Array.from({ length: newArity }, (_, index) => !newOperands[index]).some(Boolean)} onClick={addStartupArgument}>{!addTarget && <Plus size={14}/>}{addTarget ? (newArity === 0 ? (zh ? `已在第 ${addTargetNumber} 项` : `Already item ${addTargetNumber}`) : (zh ? `改第 ${addTargetNumber} 项` : `Update item ${addTargetNumber}`)) : (zh ? '添加参数' : 'Add argument')}</button>{addTarget && <small className="startup-new-argument-note" data-testid="startup-argument-exists">{zh ? `${newFlag} 只能出现一次，已在第 ${addTargetNumber} 项${newArity === 0 ? '' : '，会改成新值'}` : `${newFlag} can appear only once and is already item ${addTargetNumber}${newArity === 0 ? '' : '; its value will be replaced'}`}</small>}</div></details>
           <details className="startup-tuning-group startup-full-graph"><summary><span>{zh ? '完整配置字段（图形编辑）' : 'Every configuration field (graphical)'}</span></summary><ConfigurationNode value={preview} path={[]} disabled={disabled} zh={zh} onIssue={updateTreeIssue} onChange={value => mutate(() => value as JsonObject, true)}/></details>
         </>}
