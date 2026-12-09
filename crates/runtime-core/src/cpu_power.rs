@@ -488,7 +488,11 @@ mod tests {
     fn write_files(root: &Path, files: &[(&str, &str)]) {
         for (rel, content) in files {
             let path = root.join(rel);
-            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            // `rel` may point at the root itself (empty parent), which Windows
+            // rejects with NotADirectory; only create a parent when there is one.
+            if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                fs::create_dir_all(parent).unwrap();
+            }
             fs::write(path, content).unwrap();
         }
     }
