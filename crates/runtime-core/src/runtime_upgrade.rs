@@ -59,6 +59,9 @@ pub struct RuntimeReleaseAsset {
     /// Oldest NVIDIA driver the package supports (signed feed `min_driver.nvidia`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvidia_min_driver: Option<String>,
+    /// Oldest Strata runtime the package supports (signed feed `min_runtime`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_runtime: Option<String>,
     /// Why automatic matching chose this package (only on a resolve result, never cached).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub match_reason: Option<String>,
@@ -2851,6 +2854,7 @@ mod tests {
             installed_bytes: Some(2048),
             archs: Vec::new(),
             nvidia_min_driver: None,
+            min_runtime: None,
             match_reason: None,
         }
     }

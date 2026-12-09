@@ -37,6 +37,9 @@ export function shapeEnginePhase(status: ShapeEngineStatus | undefined): ShapeEn
   if (status.task?.state === 'running') return 'running';
   if (status.installedVersion) return 'installed';
   if (!status.available || status.variants.length === 0) return 'unavailable';
+  // Packages exist but none is safe to install here (another Intel chip, or a runtime too old).
+  // Show the upstream guidance instead of a button that would only fail.
+  if (!status.variants.some(item => item.compatible === true)) return 'unavailable';
   if (status.task?.state === 'failed') return 'failed';
   if (status.task?.state === 'cancelled') return 'cancelled';
   return 'idle';
@@ -52,9 +55,11 @@ export function shapeEngineProgress(message: string | undefined): number | undef
 export function defaultShapeEngineVariant(status: ShapeEngineStatus | undefined): ShapeEngineVariant | undefined {
   if (!status?.variants.length) return undefined;
   return (
-    status.variants.find(item => item.recommended)
+    status.variants.find(item => item.recommended && item.compatible === true)
     ?? status.variants.find(item => item.compatible === true)
-    ?? status.variants[0]
+    // A host with no known GPU (`compatible` all `null`) still gets a pick; a host whose GPU is
+    // known but unmatched (`false`) gets none, so the panel shows upstream guidance.
+    ?? (status.variants.some(item => item.compatible === false) ? undefined : status.variants[0])
   );
 }
 

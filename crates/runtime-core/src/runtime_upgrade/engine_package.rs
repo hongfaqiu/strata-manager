@@ -846,6 +846,14 @@ fn member_assets_with(
                 .filter_map(|a| a.as_str().map(str::to_owned))
                 .take(32)
                 .collect(),
+            min_runtime: package["min_runtime"]
+                .as_str()
+                .filter(|v| {
+                    v.len() <= 32
+                        && v.split('.')
+                            .all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
+                })
+                .map(str::to_owned),
             match_reason: None,
         });
     }

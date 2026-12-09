@@ -48,6 +48,9 @@ pub struct ShapeEngineVariant {
     pub archs: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub nvidia_min_driver: Option<String>,
+    /// Oldest Strata runtime this variant needs (signed feed `min_runtime`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_runtime: Option<String>,
     pub recommended: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub compatible: Option<bool>,
@@ -184,13 +187,50 @@ fn cuda_covers(archs: &[String], (major, minor): (u32, u32)) -> bool {
     })
 }
 
+/// Intel Arc SKU families a reference `archs` entry stands for. Upstream tags SYCL packages with
+/// exact chip ids (`bmg-g31` = Arc Pro B70/B65), so a package that only lists chip ids cannot be
+/// matched from a generic "an Intel discrete GPU is present" probe.
+const INTEL_GENERIC_ARCHS: &[&str] = &["intel-arc", "spir64"];
+
+/// Whether the reference `archs` can be satisfied on this host. Only chip ids for Intel are
+/// considered: `intel-arc`/`spir64` are generic family tags, everything else is an exact chip id
+/// (`bmg-g31`, `acm-g10`, ...) that the host probe cannot currently confirm.
+fn intel_sku_matches(archs: &[String], probe: &gpu_select::GpuProbe) -> bool {
+    if !(probe.intel_discrete || probe.intel_only) {
+        return false;
+    }
+    if probe.intel_arch_verified() {
+        return archs
+            .iter()
+            .any(|arch| probe.intel_archs.iter().any(|chip| chip == arch));
+    }
+    // Without a verified chip id, only generic family tags are safe to accept.
+    archs
+        .iter()
+        .any(|arch| INTEL_GENERIC_ARCHS.contains(&arch.as_str()))
+}
+
+/// Reject a variant the running Strata is too old for (`min_runtime`, e.g. 0.1.78).
+fn runtime_too_old(asset: &RuntimeReleaseAsset, runtime_version: Option<&str>) -> bool {
+    match (asset.min_runtime.as_deref(), runtime_version) {
+        (Some(required), Some(current)) => !version_at_least(current, required),
+        // Unknown runtime version: do not claim a package the runtime may not load.
+        (Some(_), None) => true,
+        (None, _) => false,
+    }
+}
+
 fn variant_compatibility(
     parsed: &engine_package::PackageName,
     asset: &RuntimeReleaseAsset,
     probe: &gpu_select::GpuProbe,
+    runtime_version: Option<&str>,
 ) -> Option<bool> {
     if parsed.platform == "macos-arm64" && parsed.backend == "metal" {
         return Some(true);
+    }
+    if runtime_too_old(asset, runtime_version) {
+        return Some(false);
     }
     let has_nvidia = probe.nvidia_driver.is_some() || !probe.nvidia_caps.is_empty();
     let has_amd = !probe.amd_gfx.is_empty();
@@ -225,7 +265,14 @@ fn variant_compatibility(
                     .any(|arch| probe.amd_gfx.iter().any(|gfx| gfx == arch));
             Some(matches_gfx)
         }
-        "sycl" => Some(has_intel),
+        "sycl" => {
+            if !has_intel {
+                return Some(false);
+            }
+            // A SYCL package aimed only at a specific Arc chip (e.g. `bmg-g31` for Arc Pro
+            // B70/B65) must not be offered to every Intel host.
+            Some(intel_sku_matches(&asset.archs, probe))
+        }
         _ => None,
     }
 }
@@ -238,6 +285,19 @@ pub fn status_from(
     probe: &gpu_select::GpuProbe,
     feed_error: Option<&str>,
     task: Option<TaskStatus>,
+) -> ShapeEngineStatus {
+    status_from_with_runtime(components, platform, assets, probe, feed_error, task, None)
+}
+
+/// [`status_from`] that also applies signed `min_runtime` gates for the running Strata.
+pub fn status_from_with_runtime(
+    components: Option<&Path>,
+    platform: &str,
+    assets: &[RuntimeReleaseAsset],
+    probe: &gpu_select::GpuProbe,
+    feed_error: Option<&str>,
+    task: Option<TaskStatus>,
+    runtime_version: Option<&str>,
 ) -> ShapeEngineStatus {
     let installed = components.and_then(|dir| {
         component_engine::resolve_shape_in(
@@ -257,7 +317,7 @@ pub fn status_from(
             if parsed.platform != platform {
                 return None;
             }
-            let compatible = variant_compatibility(&parsed, asset, probe);
+            let compatible = variant_compatibility(&parsed, asset, probe, runtime_version);
             Some(ShapeEngineVariant {
                 asset_name: asset.name.clone(),
                 version: parsed.version,
@@ -268,6 +328,7 @@ pub fn status_from(
                 installed_bytes: asset.installed_bytes,
                 archs: asset.archs.clone(),
                 nvidia_min_driver: asset.nvidia_min_driver.clone(),
+                min_runtime: asset.min_runtime.clone(),
                 recommended: false,
                 compatible,
             })
@@ -343,6 +404,38 @@ pub fn status_from(
     }
 }
 
+/// Lowest Strata engine version among the runtimes registered on this computer, read from each
+/// installation's `BUILD.json`. A `min_runtime` gate is applied against this, so with several
+/// runtimes a package only counts as installable when *every* registered runtime can load it.
+fn conservative_runtime_version(state: &RuntimeState) -> Option<String> {
+    let profiles = state.registered_profiles().ok()?;
+    let mut lowest: Option<String> = None;
+    for profile in profiles {
+        let root = Path::new(&profile.install_dir);
+        let Ok(bytes) = fs::read(root.join("components").join("engine").join("BUILD.json")) else {
+            // A registered runtime whose engine version is unknown makes `min_runtime` unsafe to
+            // satisfy, so treat it as unknown (conservative) rather than skipping it.
+            continue;
+        };
+        let Ok(build) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        let Some(version) = build["version"]
+            .as_str()
+            .filter(|v| engine_package::valid_version(v))
+        else {
+            continue;
+        };
+        let version = version.to_owned();
+        lowest = Some(match lowest {
+            Some(current) if version_at_least(&current, &version) => version,
+            Some(current) => current,
+            None => version,
+        });
+    }
+    lowest
+}
+
 fn remembered_task(state: &RuntimeState) -> Option<TaskStatus> {
     let task_id = crate::store_get(state, STORE_KEY.into())
         .ok()?
@@ -389,13 +482,15 @@ pub async fn status(state: &RuntimeState, force: bool) -> Result<ShapeEngineStat
     let probe = tokio::task::spawn_blocking(gpu_select::probe_host)
         .await
         .unwrap_or_default();
-    Ok(status_from(
+    let runtime_version = conservative_runtime_version(state);
+    Ok(status_from_with_runtime(
         components.as_deref(),
         &platform,
         &assets,
         &probe,
         feed_error.as_deref(),
         task,
+        runtime_version.as_deref(),
     ))
 }
 
@@ -644,6 +739,7 @@ fn pick_asset(
     platform: &str,
     requested_asset_name: Option<&str>,
     probe: &gpu_select::GpuProbe,
+    runtime_version: Option<&str>,
 ) -> Result<RuntimeReleaseAsset, String> {
     let platform_assets: Vec<&RuntimeReleaseAsset> = assets
         .iter()
@@ -661,7 +757,7 @@ fn pick_asset(
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
-        return platform_assets
+        let chosen = platform_assets
             .into_iter()
             .find(|asset| asset.name == requested)
             .cloned()
@@ -669,28 +765,58 @@ fn pick_asset(
                 format!(
                     "签名 feed 中未找到所选 strata-q4-lite 包：{requested} / Selected strata-q4-lite package not found in signed feed: {requested}"
                 )
-            });
+            })?;
+        if runtime_too_old(&chosen, runtime_version) {
+            return Err(format!(
+                "所选 strata-q4-lite 包需要 Strata {} 或更新版本，请先更新 Strata / Selected strata-q4-lite package needs Strata {}+; update Strata first",
+                chosen.min_runtime.as_deref().unwrap_or("?"),
+                chosen.min_runtime.as_deref().unwrap_or("?")
+            ));
+        }
+        return Ok(chosen);
     }
-    let status = status_from(None, platform, assets, probe, None, None);
-    let chosen_name = status
+    let status =
+        status_from_with_runtime(None, platform, assets, probe, None, None, runtime_version);
+    // Only a package positively matched to this host's GPU is auto-installed. A lone package that
+    // is for another chip (e.g. the B70/B65-only SYCL build on a plain Arc) is never picked.
+    let chosen = status
         .variants
         .iter()
-        .find(|v| v.recommended)
+        .find(|v| v.recommended && v.compatible == Some(true))
         .or_else(|| {
-            if status.variants.len() == 1 {
-                status.variants.first()
-            } else {
-                None
+            let mut compatible = status
+                .variants
+                .iter()
+                .filter(|v| v.compatible == Some(true));
+            match (compatible.next(), compatible.next()) {
+                (Some(only), None) => Some(only),
+                _ => None,
             }
         })
-        .map(|v| v.asset_name.as_str())
-        .ok_or(
-            "无法自动确定适合本机显卡的 strata-q4-lite 包，请手动选择后端变体 / Could not automatically select a strata-q4-lite package for this GPU; please choose a backend variant"
-                .to_owned(),
-        )?;
+        .map(|v| v.asset_name.clone())
+        .ok_or_else(|| {
+            let too_old: Vec<_> = status
+                .variants
+                .iter()
+                .filter_map(|v| v.min_runtime.as_deref())
+                .filter(|required| runtime_too_old(
+                    &RuntimeReleaseAsset { min_runtime: Some((*required).to_owned()), ..Default::default() },
+                    runtime_version,
+                ))
+                .collect();
+            let needs = too_old
+                .iter()
+                .max_by(|a, b| engine_package::version_key(a).cmp(&engine_package::version_key(b)));
+            match needs {
+                Some(required) => format!(
+                    "本机 Strata 版本过旧，请先更新到 Strata {required} 或更新版本再安装 / This Strata is too old; update to Strata {required}+ first"
+                ),
+                None => "无法自动确定适合本机显卡的 strata-q4-lite 包，请前往上游 Strata 安装或手动选择后端变体 / Could not automatically select a strata-q4-lite package for this GPU; install from upstream Strata or choose a backend variant".to_owned(),
+            }
+        })?;
     platform_assets
         .into_iter()
-        .find(|asset| asset.name == chosen_name)
+        .find(|asset| asset.name == chosen)
         .cloned()
         .ok_or_else(|| {
             "所选 strata-q4-lite 包不可用 / Selected strata-q4-lite package is unavailable".into()
@@ -814,11 +940,13 @@ async fn run(
     let probe = tokio::task::spawn_blocking(gpu_select::probe_host)
         .await
         .unwrap_or_default();
+    let runtime_version = conservative_runtime_version(&state);
     let asset = pick_asset(
         &info.shape_q4_lite_assets,
         &platform,
         requested_asset_name.as_deref(),
         &probe,
+        runtime_version.as_deref(),
     )?;
     let parsed = engine_package::parse_q4_lite_package_name(&asset.name)
         .ok_or("不是 strata-q4-lite 形状引擎包 / Not a strata-q4-lite shape engine package")?;
@@ -957,6 +1085,7 @@ mod tests {
                     "575.51".into()
                 }
             }),
+            min_runtime: (backend == "sycl" && variant == "port").then(|| "0.1.78".into()),
             match_reason: None,
         }
     }
@@ -1275,5 +1404,117 @@ mod tests {
         assert!(!unsupported.available);
         assert!(unsupported.variants.is_empty());
         assert!(unsupported.unavailable_reason.is_some());
+    }
+
+    #[test]
+    fn sycl_chip_exclusive_package_is_not_offered_to_a_generic_intel_host() {
+        let assets = vec![make_asset("0.1.78", "windows-x86_64", "sycl", "port")];
+        let generic_intel = gpu_select::GpuProbe {
+            intel_discrete: true,
+            ..Default::default()
+        };
+        // Unknown chip id: the B70/B65-only (`bmg-g31`) package must not be recommended.
+        let status = status_from_with_runtime(
+            None,
+            "windows-x86_64",
+            &assets,
+            &generic_intel,
+            None,
+            None,
+            Some("0.1.78"),
+        );
+        assert_eq!(status.variants.len(), 1);
+        assert_eq!(status.variants[0].compatible, Some(false));
+        assert!(!status.variants[0].recommended);
+        assert!(pick_asset(
+            &assets,
+            "windows-x86_64",
+            None,
+            &generic_intel,
+            Some("0.1.78")
+        )
+        .is_err());
+
+        let b70 = gpu_select::GpuProbe {
+            intel_discrete: true,
+            intel_archs: vec!["bmg-g31".into()],
+            ..Default::default()
+        };
+        let chosen =
+            pick_asset(&assets, "windows-x86_64", None, &b70, Some("0.1.78")).expect("B70 matches");
+        assert_eq!(
+            chosen.name,
+            "strata-q4-lite-0.1.78-windows-x86_64-sycl-port.tar.gz"
+        );
+        // A different Intel chip (e.g. A770 = `acm-g10`) still does not match B70/B65.
+        let a770 = gpu_select::GpuProbe {
+            intel_discrete: true,
+            intel_archs: vec!["acm-g10".into()],
+            ..Default::default()
+        };
+        assert!(pick_asset(&assets, "windows-x86_64", None, &a770, Some("0.1.78")).is_err());
+    }
+
+    #[test]
+    fn sycl_package_respects_signed_min_runtime() {
+        let assets = vec![make_asset("0.1.78", "windows-x86_64", "sycl", "port")];
+        let b70 = gpu_select::GpuProbe {
+            intel_discrete: true,
+            intel_archs: vec!["bmg-g31".into()],
+            ..Default::default()
+        };
+        // Runtime older than the signed `min_runtime` (0.1.78): not compatible, not chosen.
+        let old = status_from_with_runtime(
+            None,
+            "windows-x86_64",
+            &assets,
+            &b70,
+            None,
+            None,
+            Some("0.1.77"),
+        );
+        assert_eq!(old.variants[0].compatible, Some(false));
+        assert!(pick_asset(&assets, "windows-x86_64", None, &b70, Some("0.1.77")).is_err());
+        let err = pick_asset(&assets, "windows-x86_64", None, &b70, Some("0.1.77")).unwrap_err();
+        assert!(
+            err.contains("0.1.78"),
+            "error should name the required runtime: {err}"
+        );
+        // Unknown runtime version is treated as too old rather than assumed fine.
+        assert!(pick_asset(&assets, "windows-x86_64", None, &b70, None).is_err());
+        // An explicitly requested package is still gated by `min_runtime`.
+        let requested = pick_asset(
+            &assets,
+            "windows-x86_64",
+            Some("strata-q4-lite-0.1.78-windows-x86_64-sycl-port.tar.gz"),
+            &b70,
+            Some("0.1.77"),
+        );
+        assert!(requested.is_err());
+    }
+
+    #[test]
+    fn non_sycl_packages_still_ignore_intel_chip_identity() {
+        // CUDA/HIP/Metal selection is unchanged by the Intel-arch probe field.
+        let assets = vec![
+            make_asset("0.1.77", "windows-x86_64", "hip", "rx9070"),
+            make_asset("0.1.77", "linux-x86_64", "cuda", "cuda13"),
+        ];
+        let amd = gpu_select::GpuProbe {
+            amd_gfx: vec!["gfx1201".into()],
+            intel_discrete: true,
+            intel_archs: vec!["bmg-g31".into()],
+            ..Default::default()
+        };
+        let chosen =
+            pick_asset(&assets, "windows-x86_64", None, &amd, Some("0.1.77")).expect("rx9070");
+        assert!(chosen.name.contains("hip-rx9070"), "{}", chosen.name);
+        let nvidia = gpu_select::GpuProbe {
+            nvidia_driver: Some("581".into()),
+            nvidia_caps: vec![(12, 0)],
+            ..Default::default()
+        };
+        let chosen = pick_asset(&assets, "linux-x86_64", None, &nvidia, None).expect("cuda13");
+        assert_eq!(chosen.variant, "cuda13");
     }
 }

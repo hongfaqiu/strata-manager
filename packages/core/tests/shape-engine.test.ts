@@ -34,6 +34,21 @@ const baseStatus = (patch: Partial<ShapeEngineStatus> = {}): ShapeEngineStatus =
 });
 
 describe('shape-engine helpers', () => {
+  it('never defaults to a variant that does not fit this host', () => {
+    const status = baseStatus({
+      variants: [
+        variant({ compatible: false, recommended: false, backend: 'sycl', variant: 'port', assetName: 'sycl-port.tar.gz' }),
+        variant({ compatible: true, recommended: false, assetName: 'hip-rx9070.tar.gz', backend: 'hip', variant: 'rx9070' }),
+      ],
+    });
+    expect(defaultShapeEngineVariant(status)?.assetName).toBe('hip-rx9070.tar.gz');
+    expect(
+      defaultShapeEngineVariant(
+        baseStatus({ variants: [variant({ compatible: false, recommended: false, backend: 'sycl', variant: 'port' })] }),
+      ),
+    ).toBeUndefined();
+  });
+
   it('resolves all four UI phases accurately', () => {
     expect(shapeEnginePhase(undefined)).toBe('idle');
     expect(shapeEnginePhase(baseStatus())).toBe('idle');
@@ -52,6 +67,12 @@ describe('shape-engine helpers', () => {
       ),
     ).toBe('running');
     expect(shapeEnginePhase(baseStatus({ available: false, variants: [] }))).toBe('unavailable');
+    // A listed package that fits another chip / an older runtime is not installable here.
+    expect(
+      shapeEnginePhase(
+        baseStatus({ variants: [variant({ compatible: false, recommended: false, backend: 'sycl', variant: 'port' })] }),
+      ),
+    ).toBe('unavailable');
     expect(
       shapeEnginePhase(
         baseStatus({
