@@ -491,9 +491,11 @@ mod tests {
             // `rel` may point at the root itself (empty parent), which Windows
             // rejects with NotADirectory; only create a parent when there is one.
             if let Some(parent) = path.parent().filter(|p| !p.as_os_str().is_empty()) {
-                fs::create_dir_all(parent).unwrap();
+                fs::create_dir_all(parent)
+                    .unwrap_or_else(|e| panic!("create_dir_all({}) failed: {e}", parent.display()));
             }
-            fs::write(path, content).unwrap();
+            fs::write(&path, content)
+                .unwrap_or_else(|e| panic!("write({}) failed: {e}", path.display()));
         }
     }
 
