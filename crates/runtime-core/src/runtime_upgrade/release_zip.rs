@@ -1817,6 +1817,9 @@ pub(super) fn profiles(state: &RuntimeState, root: &Path) -> Result<Vec<ServiceP
             let Some(exe) = config["exe"].as_str() else {
                 return false;
             };
+            if crate::component_engine::is_reference(exe) {
+                return false;
+            }
             let Ok(cwd) = super::config_cwd(p, &config) else {
                 return false;
             };
@@ -2189,6 +2192,9 @@ fn engine_directories(
     for profile in profiles {
         let config = storage::read(profile)?;
         if let Some(exe) = config["exe"].as_str() {
+            if crate::component_engine::is_reference(exe) {
+                continue;
+            }
             let cwd = super::config_cwd(profile, &config)?;
             let executable = super::resolve(&cwd, exe);
             let parent = executable.parent().ok_or("配置的引擎路径没有父目录")?;
@@ -2203,7 +2209,10 @@ fn engine_directories(
                 .strip_prefix(root)
                 .map_err(|_| "引擎在所选运行环境目录之外；为保留配置请更新该引擎所属运行环境")?;
             if relative.as_os_str().is_empty() {
-                return Err("引擎与源码共用根目录，无法安全合并ZIP，请先整理引擎目录".into());
+                return Err(format!(
+                    "配置的引擎路径（{}）直接位于运行环境根目录，而非独立的引擎子目录（如 engine/），无法安全合并ZIP，请先整理引擎目录",
+                    executable.display()
+                ));
             }
             if !directories.contains(&relative.to_path_buf()) {
                 directories.push(relative.to_path_buf());
@@ -4817,5 +4826,89 @@ mod tests {
         );
         reopened.clone().restore_default().await.unwrap();
         assert!(reopened.processes.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn engine_directories_skips_component_reference_configs() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("runtime");
+        fs::create_dir_all(&root).unwrap();
+        let root = dunce::canonicalize(root).unwrap();
+        let asset = RuntimeReleaseAsset {
+            name: "strata-windows-x64.zip".into(),
+            variant: "cuda13".into(),
+            ..Default::default()
+        };
+        let make_profile = |name: &str, exe: &str| {
+            let config_path = root.join(format!("{name}.json"));
+            fs::write(
+                &config_path,
+                serde_json::to_vec(&json!({
+                    "exe": exe,
+                    "cwd": root,
+                }))
+                .unwrap(),
+            )
+            .unwrap();
+            ServiceProfile {
+                id: name.into(),
+                name: name.into(),
+                base_url: "http://127.0.0.1:18081".into(),
+                install_dir: root.to_string_lossy().into(),
+                python_path: String::new(),
+                config_path: config_path.to_string_lossy().into(),
+                managed: true,
+            }
+        };
+        let component_profiles = vec![
+            make_profile("q4", "component:strata-q4-lite"),
+            make_profile("q4-prog", "component:strata-q4-lite/strata-q4-lite"),
+            make_profile("std", "component:strata-engine"),
+        ];
+        let dirs = engine_directories(&root, &asset, &component_profiles).unwrap();
+        assert_eq!(dirs, vec![PathBuf::from("engine")]);
+
+        // Plain path exe genuinely in the root directory still returns an error.
+        let root_exe = root.join("strata");
+        fs::write(&root_exe, b"engine").unwrap();
+        let bad_profile = make_profile("root-exe", &root_exe.to_string_lossy());
+        let error = engine_directories(&root, &asset, &[bad_profile]).unwrap_err();
+        assert!(error.contains("无法安全合并ZIP"), "{error}");
+
+        // A component-reference profile installed in another directory whose cwd happens to be
+        // `root` must not be associated as an engine consumer of `root`.
+        let state = RuntimeState::open(temp.path().join("app")).unwrap();
+        let other = temp.path().join("other-runtime");
+        fs::create_dir_all(&other).unwrap();
+        let other_cfg = other.join("strata-q4.json");
+        fs::write(
+            &other_cfg,
+            serde_json::to_vec(&json!({"exe": "component:strata-q4-lite", "cwd": root})).unwrap(),
+        )
+        .unwrap();
+        let other_profile = ServiceProfile {
+            id: "other-q4".into(),
+            name: "other-q4".into(),
+            base_url: "http://127.0.0.1:18082".into(),
+            install_dir: other.to_string_lossy().into(),
+            python_path: String::new(),
+            config_path: other_cfg.to_string_lossy().into(),
+            managed: true,
+        };
+        state
+            .database
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO local_installations VALUES(?1,?2,?3,?4)",
+                params![
+                    other_profile.id,
+                    serde_json::to_string(&other_profile).unwrap(),
+                    serde_json::to_string(&other_profile).unwrap(),
+                    now() as i64
+                ],
+            )
+            .unwrap();
+        assert!(profiles(&state, &root).unwrap().is_empty());
     }
 }

@@ -48,7 +48,10 @@ pub(super) fn target_engine(source: &Path, exe: &Path, target: &Path) -> Result<
         )
     })?;
     if relative.as_os_str().is_empty() {
-        return Err("引擎与源码共用根目录，无法确定目标引擎目录".into());
+        return Err(format!(
+            "配置的引擎路径（{}）直接位于运行环境根目录，而非独立的引擎子目录（如 engine/），无法确定目标引擎目录",
+            exe.display()
+        ));
     }
     let mut engine = target.join(relative);
     if !engine.join(exe_name("strata")).is_file() {
@@ -156,17 +159,26 @@ pub(super) fn migrate(
     validate_hooks(profile, config)?;
     let cwd = config_cwd(profile, config)?;
     let runtime = Path::new(&profile.install_dir);
-    let exe = resolve(&cwd, config["exe"].as_str().ok_or("配置缺少 exe")?);
-    let engine = target_engine(source, &exe, target)?;
-    let build = read_build(&engine)?;
-    if let Some(old) = exe.parent().and_then(release_zip::directory_variant) {
-        let new = release_zip::directory_variant(&engine).ok_or("目标引擎类型无法识别，未切换")?;
-        if !release_zip::variant_compatible(old, new) {
-            return Err(format!(
-                "目标运行环境的引擎类型（{new}）与此配置使用的（{old}）不同，未切换"
-            ));
+    let raw_exe = config["exe"].as_str().ok_or("配置缺少 exe")?;
+    let target_engine_info = if crate::component_engine::is_reference(raw_exe) {
+        crate::component_engine::resolve(raw_exe, config)
+            .map_err(|why| crate::component_engine::explain_component_error(&why))?;
+        None
+    } else {
+        let exe = resolve(&cwd, raw_exe);
+        let engine = target_engine(source, &exe, target)?;
+        let build = read_build(&engine)?;
+        if let Some(old) = exe.parent().and_then(release_zip::directory_variant) {
+            let new =
+                release_zip::directory_variant(&engine).ok_or("目标引擎类型无法识别，未切换")?;
+            if !release_zip::variant_compatible(old, new) {
+                return Err(format!(
+                    "目标运行环境的引擎类型（{new}）与此配置使用的（{old}）不同，未切换"
+                ));
+            }
         }
-    }
+        Some((engine, build))
+    };
     let mut out = config.clone();
     let obj = out.as_object_mut().ok_or("配置不是对象")?;
     // A configuration started from its runtime folder starts from the target folder.
@@ -187,12 +199,14 @@ pub(super) fn migrate(
         }
     }
     obj.insert("cwd".into(), json!(new_cwd));
-    obj.insert("exe".into(), json!(engine.join(exe_name("strata"))));
-    let previous = config["lib_dirs"].as_array().cloned().unwrap_or_default();
-    obj.insert(
-        "lib_dirs".into(),
-        json!(target_libs(source, target, &engine, &build, &previous)?),
-    );
+    if let Some((engine, build)) = &target_engine_info {
+        obj.insert("exe".into(), json!(engine.join(exe_name("strata"))));
+        let previous = config["lib_dirs"].as_array().cloned().unwrap_or_default();
+        obj.insert(
+            "lib_dirs".into(),
+            json!(target_libs(source, target, engine, build, &previous)?),
+        );
+    }
     // The official server resolves tokenizer relative to its own runtime folder.
     let tokenizer = config["tokenizer"]
         .as_str()
@@ -228,11 +242,29 @@ pub(super) fn migrate(
                 vision.insert(key.into(), json!(path));
             }
         }
-        let exe = engine.join(exe_name("strata-vision"));
-        if !exe.is_file() {
-            return Err("目标引擎缺少当前配置所需的视觉编码器，未停服务".into());
+        let vision_is_component = vision
+            .get("exe")
+            .and_then(Value::as_str)
+            .is_some_and(crate::component_engine::is_reference);
+        if !vision_is_component {
+            if let Some((engine, _)) = &target_engine_info {
+                let exe = engine.join(exe_name("strata-vision"));
+                if !exe.is_file() {
+                    return Err("目标引擎缺少当前配置所需的视觉编码器，未停服务".into());
+                }
+                vision.insert("exe".into(), json!(exe));
+            } else if let Some(raw) = vision
+                .get("exe")
+                .and_then(Value::as_str)
+                .filter(|v| !v.is_empty())
+            {
+                let path = resolve(&cwd, raw);
+                if !path.is_file() {
+                    return Err("vision.exe 资源不存在；保持原运行环境".into());
+                }
+                vision.insert("exe".into(), json!(path));
+            }
         }
-        vision.insert("exe".into(), json!(exe));
     }
     for key in ["mcp_servers", "mcpServers"] {
         if let Some(servers) = obj.get_mut(key).and_then(Value::as_object_mut) {
@@ -1035,5 +1067,202 @@ mod tests {
         );
         atomic_replace(&path, b"{\"a\":1}").unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"{\"a\":1}");
+    }
+
+    fn install_shape_q4_lite(components: &Path) {
+        let platform = crate::component_engine::host_platform();
+        let entry = exe_name("strata-q4-lite");
+        let dir = components
+            .join("shapes")
+            .join("q4_lite")
+            .join("engine")
+            .join(format!("0.2.29-{platform}-cuda"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(&entry), b"q4-lite-engine").unwrap();
+        fs::write(
+            dir.join("engine-component.json"),
+            json!({
+                "schema_version": 2,
+                "id": "strata-q4-lite",
+                "name": "strata-q4-lite",
+                "shape": "q4_lite",
+                "version": "0.2.29",
+                "platform": platform,
+                "backend": "cuda",
+                "entrypoint": entry,
+                "build_id": "fixture",
+                "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    fn install_strata_engine(components: &Path) {
+        let platform = crate::component_engine::host_platform();
+        let entry = exe_name("strata");
+        let dir = components
+            .join("engine")
+            .join(format!("0.1.60-{platform}-cuda"));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join(&entry), b"strata-engine").unwrap();
+        fs::write(
+            dir.join("engine-component.json"),
+            json!({
+                "schema_version": 2,
+                "id": "strata-engine",
+                "name": "strata-engine",
+                "version": "0.1.60",
+                "platform": platform,
+                "backend": "cuda",
+                "entrypoint": entry,
+                "build_id": "fixture",
+                "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn migration_keeps_component_reference_engines_and_moves_runtime_paths() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("user");
+        let target = temp.path().join("release-0.2.29");
+        let components = temp.path().join("components");
+        fs::create_dir_all(source.join("models")).unwrap();
+        fs::create_dir_all(source.join("packs/tok")).unwrap();
+        fs::write(source.join("packs/tok/vocab.json"), "{}").unwrap();
+        fs::write(source.join("models/m.gguf"), "m").unwrap();
+        fs::write(source.join("models/v.gguf"), "v").unwrap();
+        fs::write(source.join("models/mm.gguf"), "mm").unwrap();
+        fs::write(source.join("tool.sh"), "#!/bin/sh\n").unwrap();
+        fs::create_dir_all(&target).unwrap();
+        install_shape_q4_lite(&components);
+        install_strata_engine(&components);
+        let source = dunce::canonicalize(source).unwrap();
+        let target = dunce::canonicalize(target).unwrap();
+
+        crate::component_engine::with_components_dir(&components, || {
+            // (a) component:strata-q4-lite with cwd == source, custom lib_dirs, component vision.exe, and MCP server
+            let config = json!({
+                "exe": "component:strata-q4-lite",
+                "cwd": source,
+                "args": ["--native", "models/m.gguf", "--max-context", "8192"],
+                "tokenizer": "packs/tok",
+                "log": "strata.log",
+                "lib_dirs": ["/opt/custom-libs"],
+                "vision": {
+                    "exe": "component:strata-q4-lite/strata-vision",
+                    "model": "models/v.gguf",
+                    "mmproj": "models/mm.gguf"
+                },
+                "mcp_servers": {
+                    "local": {
+                        "command": "./tool.sh",
+                        "cwd": "."
+                    }
+                }
+            });
+            let out = migrate(&profile(&source), &config, &source, &target).unwrap();
+            assert_eq!(out["exe"], json!("component:strata-q4-lite"));
+            assert_eq!(out["cwd"], json!(target));
+            assert_eq!(out["args"][1], json!(source.join("models/m.gguf")));
+            assert_eq!(out["args"][3], json!("8192"));
+            assert_eq!(
+                out["tokenizer"],
+                json!(dunce::canonicalize(source.join("packs/tok")).unwrap())
+            );
+            assert_eq!(out["log"], json!(target.join("strata.log")));
+            assert_eq!(out["lib_dirs"], json!(["/opt/custom-libs"]));
+            assert_eq!(
+                out["vision"]["exe"],
+                json!("component:strata-q4-lite/strata-vision")
+            );
+            assert_eq!(out["vision"]["model"], json!(source.join("models/v.gguf")));
+            assert_eq!(
+                out["vision"]["mmproj"],
+                json!(source.join("models/mm.gguf"))
+            );
+            assert_eq!(out["mcp_servers"]["local"]["cwd"], json!(source));
+            assert_eq!(
+                out["mcp_servers"]["local"]["command"],
+                json!(source.join(".").join("./tool.sh"))
+            );
+
+            // (b) component:strata-q4-lite/strata-q4-lite with no lib_dirs
+            let config_prog = json!({
+                "exe": "component:strata-q4-lite/strata-q4-lite",
+                "cwd": source,
+                "args": ["--native", "models/m.gguf"],
+                "tokenizer": "packs/tok",
+                "log": "strata.log",
+            });
+            let out_prog = migrate(&profile(&source), &config_prog, &source, &target).unwrap();
+            assert_eq!(
+                out_prog["exe"],
+                json!("component:strata-q4-lite/strata-q4-lite")
+            );
+            assert!(out_prog.get("lib_dirs").is_none());
+            assert_eq!(out_prog["cwd"], json!(target));
+            assert_eq!(out_prog["log"], json!(target.join("strata.log")));
+
+            // (c) component:strata-engine
+            let config_engine = json!({
+                "exe": "component:strata-engine",
+                "cwd": source,
+                "args": ["--native", "models/m.gguf"],
+                "tokenizer": "packs/tok",
+                "log": "strata.log",
+            });
+            let out_engine = migrate(&profile(&source), &config_engine, &source, &target).unwrap();
+            assert_eq!(out_engine["exe"], json!("component:strata-engine"));
+            assert_eq!(out_engine["cwd"], json!(target));
+            assert_eq!(out_engine["log"], json!(target.join("strata.log")));
+        });
+    }
+
+    #[test]
+    fn migration_refuses_missing_component_engine_and_plain_root_exe() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("user");
+        let target = temp.path().join("release-0.2.29");
+        let empty_components = temp.path().join("empty-components");
+        fs::create_dir_all(source.join("packs/tok")).unwrap();
+        fs::write(source.join("packs/tok/vocab.json"), "{}").unwrap();
+        fs::create_dir_all(&target).unwrap();
+        fs::create_dir_all(&empty_components).unwrap();
+        let source = dunce::canonicalize(source).unwrap();
+        let target = dunce::canonicalize(target).unwrap();
+
+        crate::component_engine::with_components_dir(&empty_components, || {
+            for (exe, expected_fragment) in [
+                ("component:strata-q4-lite", "strata-q4-lite"),
+                ("component:strata-q4-lite/strata-q4-lite", "strata-q4-lite"),
+                ("component:strata-engine", "component:strata-engine"),
+            ] {
+                let config = json!({
+                    "exe": exe,
+                    "cwd": source,
+                    "tokenizer": "packs/tok",
+                });
+                let error = migrate(&profile(&source), &config, &source, &target).unwrap_err();
+                assert!(error.contains(expected_fragment), "{exe}: {error}");
+                assert!(!error.contains("共用根目录"), "{exe}: {error}");
+                assert!(!error.contains("配置的引擎目录不存在"), "{exe}: {error}");
+            }
+        });
+
+        // A plain path exe genuinely sitting in the source root must still be rejected clearly.
+        let root_exe = source.join(exe_name("strata"));
+        fs::write(&root_exe, b"engine").unwrap();
+        let config = json!({
+            "exe": root_exe,
+            "cwd": source,
+            "tokenizer": "packs/tok",
+        });
+        let error = migrate(&profile(&source), &config, &source, &target).unwrap_err();
+        assert!(error.contains("运行环境根目录"), "{error}");
+        assert!(error.contains("无法确定目标引擎目录"), "{error}");
     }
 }
