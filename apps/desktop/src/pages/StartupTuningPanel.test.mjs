@@ -61,7 +61,7 @@ const Segmented = props => jsx('segmented', props);
 // The keyed row component keeps its own input text (#260); the real one is covered by StartupArgumentValue.test.mjs.
 const rowExports = { StartupArgumentRow: props => jsx('startup-argument-row', props) };
 
-function renderPanel({ config, engineHelpFlags = null, initialNewFlag = '' }) {
+function renderPanel({ config, engineHelpFlags = null, initialNewFlag = '', processStatus = undefined, runningDrafting = undefined }) {
   const states = [];
   let stateIndex = 0;
   const refs = [];
@@ -83,6 +83,7 @@ function renderPanel({ config, engineHelpFlags = null, initialNewFlag = '' }) {
 
   const mod = { exports: {} };
   const dummy = name => props => jsx(name, props);
+  const DraftingCtrl = dummy('drafting-ctrl');
   vm.runInNewContext(compile('./StartupTuningPanel.tsx'), {
     module: mod,
     exports: mod.exports,
@@ -100,9 +101,11 @@ function renderPanel({ config, engineHelpFlags = null, initialNewFlag = '' }) {
     require: name => ({
       react: hooks,
       '@tanstack/react-query': {
-        useQuery: ({ queryKey }) => {
+        useQuery: ({ queryKey, enabled }) => {
           if (queryKey[0] === 'engine-help-flags') return { data: engineHelpFlags ? { flags: engineHelpFlags, source: 'help' } : undefined, error: null, isPending: false, isFetching: false };
           if (queryKey[0] === 'startup-config') return { data: { config, revision: 'r1' }, error: null, isPending: false, isFetching: false };
+          if (queryKey[0] === 'startup-process-status') return { data: enabled === false ? undefined : processStatus, isSuccess: enabled !== false && processStatus !== undefined, error: null, isPending: false, isFetching: false };
+          if (queryKey[0] === 'startup-running-drafting') return { data: enabled === false ? undefined : runningDrafting, isSuccess: enabled !== false && runningDrafting !== undefined, error: null, isPending: false, isFetching: false };
           return { data: undefined, error: null, isPending: false, isFetching: false };
         },
         useQueryClient: () => ({ invalidateQueries: async () => {} }),
@@ -118,7 +121,7 @@ function renderPanel({ config, engineHelpFlags = null, initialNewFlag = '' }) {
       './StartupControlVector': { StartupControlVector: dummy('cvec') },
       './ContextExtensionNotice': { ContextExtensionNotice: dummy('ctx-notice') },
       './GpuRolesEditor': { GpuRolesEditor: dummy('gpu-roles'), cardsFromEnvironment: () => [] },
-      './StartupDraftingControl': { StartupDraftingControl: dummy('drafting-ctrl') },
+      './StartupDraftingControl': { StartupDraftingControl: DraftingCtrl },
       './StartupArgumentRow': rowExports,
       '../useDraftGuard': { useDraftGuard: () => ({ request: fn => fn(), dialog: null }) },
       'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
@@ -176,4 +179,30 @@ test('merges engine --help flags for non-DeepSeek configs while keeping DeepSeek
   const dsv41Tree = renderPanel({ config: { arch: 'deepseek41', args: ['--pack', '/d'] }, engineHelpFlags: ['--draft'] });
   const dsv41NewArg = nodes(dsv41Tree).find(n => n.type === Dropdown && n.props.ariaLabel === '新增参数名称');
   assert.equal(dsv41NewArg.props.options.some(o => o.value === '--draft'), false);
+});
+
+test('passes verified actualDrafter to StartupDraftingControl only when profile is owned and running', () => {
+  const cfg = { model_name: 'qwen4-35b-a3b-compact', args: [], drafting: 'dflash2' };
+  const findCtrl = tree => nodes(tree).find(n => typeof n.type === 'function' && n.props?.config !== undefined && 'actualDrafter' in n.props);
+
+  const verified = renderPanel({
+    config: cfg,
+    processStatus: { owned: true, running: true, pid: 1234 },
+    runningDrafting: { verified: true, drafter: 'mtp' },
+  });
+  assert.equal(findCtrl(verified).props.actualDrafter, 'mtp');
+
+  const unverified = renderPanel({
+    config: cfg,
+    processStatus: { owned: true, running: true, pid: 1234 },
+    runningDrafting: { verified: false, reason: 'no process' },
+  });
+  assert.equal(findCtrl(unverified).props.actualDrafter, null);
+
+  const notOwned = renderPanel({
+    config: cfg,
+    processStatus: { owned: false, running: true, pid: 1234 },
+    runningDrafting: { verified: true, drafter: 'mtp' },
+  });
+  assert.equal(findCtrl(notOwned).props.actualDrafter, null);
 });

@@ -14,8 +14,9 @@
 import type { JsonObject } from './types';
 
 export type DraftingMode = 'auto' | 'mtp' | 'dflash2' | 'off';
+export type DraftingFamily = 'qwen' | 'gyro' | 'unsloth' | 'qwen4';
 export const DRAFTING_MODES: readonly DraftingMode[] = ['auto', 'mtp', 'dflash2', 'off'];
-export const DRAFTING_FAMILIES: readonly string[] = ['qwen', 'gyro', 'unsloth'];
+export const DRAFTING_FAMILIES: readonly DraftingFamily[] = ['qwen', 'gyro', 'unsloth', 'qwen4'];
 /** First engine that reads `"drafting"`. */
 export const DRAFTING_KEY_SINCE = '0.1.48';
 /** First engine that honours `"mtp": false`. */
@@ -35,7 +36,9 @@ export type DraftingConcurrencyReason =
   | 'auto_multi_request'
   | 'metal_multi_request'
   | 'legacy_multi_request'
-  | 'named_batch_allowed';
+  | 'named_batch_allowed'
+  | 'qwen4_loop'
+  | 'qwen4_strata_multi_request';
 
 export interface DraftingGpuHint {
   name?: unknown;
@@ -145,16 +148,35 @@ export function normalizeDrafting(value: unknown): DraftingMode {
   return (DRAFTING_MODES as readonly string[]).includes(text) ? text as DraftingMode : 'auto';
 }
 
-/** The qwen / gyro / unsloth family from the run config's model name (upstream drafting._SUPPORTED_NAME), else null. */
-export function draftingFamilyOf(config: JsonObject | undefined | null): 'qwen' | 'gyro' | 'unsloth' | null {
-  const name = typeof config?.model_name === 'string' ? config.model_name.trim() : '';
-  if (!/^qwen3\.8-flash-next(-gyro-[a-z0-9._-]+|-unsloth-[a-z0-9._-]+|-(q|iq|tq)\d[a-z0-9_.]*)?$/i.test(name)) return null;
-  return /^qwen3\.8-flash-next-gyro-/i.test(name) ? 'gyro' : /^qwen3\.8-flash-next-unsloth-/i.test(name) ? 'unsloth' : 'qwen';
+const QWEN38_MODEL_RE = /^qwen3\.8-flash-next(-gyro-[a-z0-9._-]+|-unsloth-[a-z0-9._-]+|-(q|iq|tq)\d[a-z0-9_.]*)?$/i;
+/** Upstream strata_control/drafting.py `_QWEN4_MODEL_RE`. */
+const QWEN4_MODEL_RE = /(?:^|\/)qwen4-35b-a3b(?:$|[-_.])/i;
+
+/**
+ * The drafting model family from the run config:
+ * - Qwen3.8-Flash-Next (`qwen` / `gyro` / `unsloth`, upstream `drafting._SUPPORTED_NAME`) — checked first.
+ * - Qwen4-35B-A3B (`qwen4`, upstream `drafting.is_qwen4_model`: `_QWEN4_MODEL_RE`, `arch === 'qwen4exp_q4_lite'`,
+ *   or `exe` referencing `component:strata-q4-lite` / `strata-q4-lite`).
+ */
+export function draftingFamilyOf(config: JsonObject | undefined | null): DraftingFamily | null {
+  if (!config) return null;
+  const name = typeof config.model_name === 'string' ? config.model_name.trim() : '';
+  if (QWEN38_MODEL_RE.test(name)) {
+    return /^qwen3\.8-flash-next-gyro-/i.test(name) ? 'gyro' : /^qwen3\.8-flash-next-unsloth-/i.test(name) ? 'unsloth' : 'qwen';
+  }
+  if (QWEN4_MODEL_RE.test(name)) return 'qwen4';
+  const arch = typeof config.arch === 'string' ? config.arch.trim().toLowerCase() : '';
+  if (arch === 'qwen4exp_q4_lite') return 'qwen4';
+  const exe = typeof config.exe === 'string' ? config.exe.trim().replace(/\\/g, '/').toLowerCase() : '';
+  if (exe === 'component:strata-q4-lite' || exe.startsWith('component:strata-q4-lite/') || (exe.split('/').at(-1) ?? '').startsWith('strata-q4-lite')) {
+    return 'qwen4';
+  }
+  return null;
 }
 
 /** Choices for the toggle. DFlash2 needs a supported family and `dflash2Served === true`; a saved dflash2 still shows. */
 export function draftingChoices(family: string | null | undefined, dflash2Served: boolean | null | undefined, current?: DraftingMode): DraftingMode[] {
-  const served = DRAFTING_FAMILIES.includes(String(family)) && dflash2Served === true;
+  const served = (DRAFTING_FAMILIES as readonly string[]).includes(String(family)) && dflash2Served === true;
   return served || current === 'dflash2' ? ['auto', 'mtp', 'dflash2', 'off'] : ['auto', 'mtp', 'off'];
 }
 
@@ -179,17 +201,30 @@ export function applyDrafting(config: JsonObject, mode: DraftingMode, engineVers
   if (support === 'none' || (mode === 'dflash2' && support !== 'drafting')) return config;
   const next: JsonObject = { ...config };
   const dropMtpOff = () => { if (next.mtp === false) delete next.mtp; };
+  // Upstream qwen4_kind.draft_layer_off treats qwen4_mtp_mode === 'off' as disabling both MTP and DFlash2;
+  // drop that stale off-switch when the user explicitly requests auto / mtp / dflash2.
+  const dropQwen4MtpModeOff = () => {
+    if (typeof next.qwen4_mtp_mode === 'string' && next.qwen4_mtp_mode.trim().toLowerCase() === 'off') {
+      delete next.qwen4_mtp_mode;
+    }
+  };
   if (support === 'drafting') {
     next.drafting = mode;
     dropMtpOff();
+    if (mode !== 'off') dropQwen4MtpModeOff();
   } else if (support === 'mtpSwitch') {
     delete next.drafting;
-    if (mode === 'off') next.mtp = false; else dropMtpOff();
+    if (mode === 'off') next.mtp = false;
+    else {
+      dropMtpOff();
+      dropQwen4MtpModeOff();
+    }
   } else if (mode === 'off') {
     next.drafting = 'off';
     next.mtp = false;
   } else {
     dropMtpOff();
+    dropQwen4MtpModeOff();
     if ('drafting' in next) next.drafting = mode;
   }
   return next;
@@ -425,14 +460,38 @@ export function resolveDraftingBackend(input: DraftingConcurrencyInput): Draftin
   return 'unknown';
 }
 
+/** Whether a Qwen4 config runs on the standalone `strata-q4-lite` host (.strata tiers on non-Metal backends). */
+function isQwen4StrataTier(config: JsonObject | undefined | null, backend: DraftingBackend): boolean {
+  if (!config || backend === 'metal') return false;
+  const exe = typeof config.exe === 'string' ? config.exe.trim().replace(/\\/g, '/').toLowerCase() : '';
+  if (exe.startsWith('component:strata-q4-lite/') || (exe.split('/').at(-1) ?? '').startsWith('strata-q4-lite')) {
+    return true;
+  }
+  const name = typeof config.model_name === 'string' ? config.model_name.trim() : '';
+  if (/(?:^|\/)qwen4-35b-a3b-(?:compact|balanced|ultra)(?:$|[-_.])/i.test(name)) {
+    return true;
+  }
+  const args = effectiveDraftingArgs(config);
+  for (let i = 0; i < args.length; i++) {
+    const arg = args[i]!;
+    const val = arg === '--model' ? args[i + 1] : arg.startsWith('--model=') ? arg.slice('--model='.length) : undefined;
+    if (val && /\.strata$/i.test(val.trim())) return true;
+  }
+  return false;
+}
+
 /**
  * Centralized DFlash2 concurrency policy (upstream strata_control/drafting.py `blocked_by`, v0.2.10 vs v0.2.11+):
- * - `--pipeline-windows` always blocks DFlash2 (both Auto and named DFlash2).
- * - With 2+ concurrent requests (`parallel`, `--parallel`, `--batch`, `--slots`):
- *   - Auto always switches to MTP (`auto_multi_request`).
- *   - Named `"dflash2"` on engine 0.1.57+ and confirmed non-Metal backends (CUDA/HIP/SYCL) keeps concurrent slots (`named_batch_allowed`).
- *   - Named `"dflash2"` on Metal (`metal_multi_request`), on engine <= 0.1.56, or when backend is `'unknown'` (`legacy_multi_request`)
- *     conservatively reports falling back to MTP rather than promising concurrent DFlash2.
+ * - For Qwen4-35B-A3B (`qwen4`): Auto never picks DFlash2, so only confirmed explicit `drafting: "dflash2"`
+ *   blockers are reported conservatively: `qwen4_loop` configured (`qwen4_loop`) and `.strata` tier
+ *   (`strata-q4-lite`) with 2+ concurrent requests (`qwen4_strata_multi_request`).
+ * - For Qwen3.8:
+ *   - `--pipeline-windows` always blocks DFlash2 (both Auto and named DFlash2).
+ *   - With 2+ concurrent requests (`parallel`, `--parallel`, `--batch`, `--slots`):
+ *     - Auto always switches to MTP (`auto_multi_request`).
+ *     - Named `"dflash2"` on engine 0.1.57+ and confirmed non-Metal backends (CUDA/HIP/SYCL) keeps concurrent slots (`named_batch_allowed`).
+ *     - Named `"dflash2"` on Metal (`metal_multi_request`), on engine <= 0.1.56, or when backend is `'unknown'` (`legacy_multi_request`)
+ *       conservatively reports falling back to MTP rather than promising concurrent DFlash2.
  */
 export function draftingConcurrencyPolicy(input: DraftingConcurrencyInput): DraftingConcurrencyDecision {
   const config = input.config ?? null;
@@ -441,6 +500,20 @@ export function draftingConcurrencyPolicy(input: DraftingConcurrencyInput): Draf
   const backend = resolveDraftingBackend(input);
   const args = effectiveDraftingArgs(config);
   const hasPipelineWindows = args.some(arg => arg === '--pipeline-windows' || arg.startsWith('--pipeline-windows='));
+  const family = draftingFamilyOf(config);
+  if (family === 'qwen4') {
+    if (mode !== 'dflash2') {
+      return { mode, requests, backend, hasPipelineWindows, namedBatchSupported: false, blockedToMtp: false, runsNamedBatchDflash2: false, reason: 'none' };
+    }
+    const hasQwen4Loop = typeof config?.qwen4_loop === 'string' && config.qwen4_loop.trim().length > 0;
+    if (hasQwen4Loop) {
+      return { mode, requests, backend, hasPipelineWindows, namedBatchSupported: false, blockedToMtp: false, runsNamedBatchDflash2: false, reason: 'qwen4_loop' };
+    }
+    if (requests >= 2 && isQwen4StrataTier(config, backend) && (backend === 'cuda' || backend === 'unknown')) {
+      return { mode, requests, backend, hasPipelineWindows, namedBatchSupported: false, blockedToMtp: true, runsNamedBatchDflash2: false, reason: 'qwen4_strata_multi_request' };
+    }
+    return { mode, requests, backend, hasPipelineWindows, namedBatchSupported: false, blockedToMtp: false, runsNamedBatchDflash2: false, reason: 'none' };
+  }
   const hasMultiRequestFlag = requests >= 2 || args.some(arg => arg === '--batch' || arg.startsWith('--batch=') || arg === '--slots' || arg.startsWith('--slots=') || arg === '--parallel' || arg.startsWith('--parallel='));
   const cmp = input.engineVersion ? compare(input.engineVersion, DFLASH2_NAMED_BATCH_SINCE) : null;
   const namedBatchSupported = cmp !== null && cmp >= 0 && (backend === 'cuda' || backend === 'hip' || backend === 'sycl');
@@ -468,6 +541,14 @@ export function draftingConcurrencyPolicy(input: DraftingConcurrencyInput): Draf
 /** Bilingual UI note for `draftingConcurrencyPolicy`; null when no concurrency note applies. */
 export function draftingConcurrencyNote(decision: DraftingConcurrencyDecision, zh: boolean): string | null {
   switch (decision.reason) {
+    case 'qwen4_loop':
+      return zh
+        ? '已配置 Qwen4 Loop（qwen4_loop）：上游在 Loop 开启时会移除 DFlash2（与 MTP）草稿参数。'
+        : 'Qwen4 Loop (qwen4_loop) is configured: upstream strips DFlash2 (and MTP) drafting flags while Loop is enabled.';
+    case 'qwen4_strata_multi_request':
+      return zh
+        ? `并发 ${decision.requests} 个请求：Qwen4 .strata 档（strata-q4-lite）在多并发时会挡住 DFlash2，回落到 MTP（若无 MTP 则不启用草稿）。`
+        : `${decision.requests} concurrent requests: Qwen4 .strata tiers (strata-q4-lite) block DFlash2 with multiple concurrent requests and fall back to MTP (or no drafting if MTP is absent).`;
     case 'pipeline_windows':
       return zh
         ? '已启用 --pipeline-windows：DFlash2 不支持流水线窗口，将改用 MTP。'

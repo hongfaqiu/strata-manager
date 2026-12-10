@@ -278,3 +278,163 @@ test('Dflash2CustomPack validates chosen .pack via Rust check and updates config
   assert.ok(errNode);
   assert.match(text(errNode), /DF2P/);
 });
+
+test('Qwen4: no false MTP warning when qwen4_mtp is present; factual notice when missing or off', () => {
+  const q4WithMtp = {
+    model_name: 'qwen4-35b-a3b-compact',
+    exe: 'component:strata-q4-lite/strata-q4-lite',
+    args: ['--model', '/m/Qwen4-35B-A3B-Compact.strata'],
+    qwen4_mtp: '/m/Qwen4-35B-A3B-MTP.strata',
+    qwen4_mtp_mode: 'auto',
+    drafting: 'mtp',
+  };
+  const okZh = render(q4WithMtp, {
+    engineVersion: '0.1.58',
+    dflash2Served: true,
+    gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+  });
+  assert.doesNotMatch(text(okZh.tree), /没有 MTP 草稿层|未配置 Qwen4 的 MTP/);
+  const okEn = render(q4WithMtp, {
+    zh: false,
+    engineVersion: '0.1.58',
+    dflash2Served: true,
+    gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+  });
+  assert.doesNotMatch(text(okEn.tree), /no MTP draft layer|No Qwen4 MTP draft file/i);
+  assert.doesNotMatch(text(okEn.tree), /[\u4e00-\u9fff]/);
+
+  // Missing qwen4_mtp -> factual hint
+  const noMtp = {
+    model_name: 'qwen4-35b-a3b-compact',
+    exe: 'component:strata-q4-lite/strata-q4-lite',
+    args: ['--model', '/m/Qwen4-35B-A3B-Compact.strata'],
+    drafting: 'mtp',
+  };
+  const missingZh = render(noMtp, { engineVersion: '0.1.58', dflash2Served: true });
+  const noLayerNode = nodes(missingZh.tree).find(n => n.props['data-testid'] === 'startup-drafting-no-layer');
+  assert.ok(noLayerNode);
+  assert.match(text(noLayerNode), /未配置 Qwen4 的 MTP 草稿文件（qwen4_mtp）/);
+  assert.doesNotMatch(text(noLayerNode), /没有 MTP 草稿层|--mtp/);
+  const missingEn = render(noMtp, { zh: false, engineVersion: '0.1.58', dflash2Served: true });
+  assert.match(text(missingEn.tree), /qwen4_mtp/);
+  assert.doesNotMatch(text(missingEn.tree), /[\u4e00-\u9fff]/);
+
+  // qwen4_mtp present but qwen4_mtp_mode === 'off'
+  const modeOffZh = render({ ...q4WithMtp, qwen4_mtp_mode: 'off' }, { engineVersion: '0.1.58', dflash2Served: true });
+  assert.match(text(modeOffZh.tree), /qwen4_mtp_mode/);
+});
+
+test('Qwen4 DFlash2 gating by GPU (NVIDIA / AMD / Intel / Apple / unknown), factual copy, no Qwen3.8 download/custom pack', () => {
+  const q4 = {
+    model_name: 'qwen4-35b-a3b-ud-q4_k_xl',
+    exe: 'component:strata-q4-lite',
+    args: ['--native', '/m/trunk40.gguf'],
+    qwen4_mtp: '/m/mtp-rt',
+    drafting: 'auto',
+  };
+  const profile = { id: 'p4', managed: true, configPath: '/q4.json' };
+  const download = tree => nodes(tree).find(node => node.type === Dflash2Download);
+  const customPack = tree => nodes(tree).find(node => node.type === Dflash2CustomPack);
+
+  // NVIDIA: DFlash2 offered, factual threshold copy + RadixArk pack name, NO Qwen3.8 download or custom pack, NO performance claims
+  const nvZh = render(q4, {
+    engineVersion: '0.1.58',
+    releaseVersion: '0.2.29',
+    dflash2Served: true,
+    profile,
+    gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+  });
+  assert.deepEqual([...nvZh.segmented.props.options.map(o => o.value)], ['auto', 'mtp', 'dflash2', 'off']);
+  assert.equal(download(nvZh.tree), undefined);
+  assert.equal(customPack(nvZh.tree), undefined);
+  assert.match(text(nvZh.tree), /仅 NVIDIA 算力 7\.5 及以上；以启动日志或引擎实际参数为准/);
+  assert.match(text(nvZh.tree), /RadixArk\/Qwen4-35B-A3B-Dflash2/);
+  assert.doesNotMatch(text(nvZh.tree), /更快|推荐|已启用 DFlash2/);
+
+  const nvEn = render(q4, {
+    zh: false,
+    engineVersion: '0.1.58',
+    releaseVersion: '0.2.29',
+    dflash2Served: true,
+    profile,
+    gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+  });
+  assert.match(text(nvEn.tree), /NVIDIA compute capability 7\.5 or newer only; check the start log or the engine's actual arguments\./);
+  assert.match(text(nvEn.tree), /RadixArk\/Qwen4-35B-A3B-Dflash2/);
+  assert.doesNotMatch(text(nvEn.tree), /[\u4e00-\u9fff]/);
+  assert.doesNotMatch(text(nvEn.tree), /\bfaster\b|\brecommended\b|DFlash2 enabled/i);
+
+  // AMD, Intel, Apple: DFlash2 not offered when not already selected, shows unavailable reason
+  for (const extra of [
+    { gpus: [{ name: 'AMD Radeon RX 7900 XTX', vendor: 'amd' }] },
+    { gpus: [{ name: 'Intel(R) Arc(TM) A770 Graphics', vendor: 'intel' }] },
+    { mac: true, gpus: [{ name: 'Apple M4 Max', vendor: 'apple' }] },
+  ]) {
+    const viewZh = render(q4, { engineVersion: '0.1.58', dflash2Served: true, profile, ...extra });
+    assert.deepEqual([...viewZh.segmented.props.options.map(o => o.value)], ['auto', 'mtp', 'off']);
+    assert.equal(download(viewZh.tree), undefined);
+    assert.equal(customPack(viewZh.tree), undefined);
+    assert.match(text(viewZh.tree), /仅 NVIDIA 算力 7\.5 及以上；以启动日志或引擎实际参数为准/);
+
+    const viewEn = render(q4, { zh: false, engineVersion: '0.1.58', dflash2Served: true, profile, ...extra });
+    assert.deepEqual([...viewEn.segmented.props.options.map(o => o.value)], ['auto', 'mtp', 'off']);
+    assert.match(text(viewEn.tree), /NVIDIA compute capability 7\.5 or newer only; check the start log or the engine's actual arguments\./);
+    assert.doesNotMatch(text(viewEn.tree), /[\u4e00-\u9fff]/);
+  }
+
+  // Unknown GPU: DFlash2 still offered, does NOT claim supported
+  const unkZh = render(q4, { engineVersion: '0.1.58', dflash2Served: true, profile });
+  assert.deepEqual([...unkZh.segmented.props.options.map(o => o.value)], ['auto', 'mtp', 'dflash2', 'off']);
+  assert.doesNotMatch(text(unkZh.tree), /支持显卡|已支持/);
+  assert.match(text(unkZh.tree), /仅 NVIDIA 算力 7\.5 及以上；以启动日志或引擎实际参数为准/);
+
+  const unkEn = render(q4, { zh: false, engineVersion: '0.1.58', dflash2Served: true, profile });
+  assert.deepEqual([...unkEn.segmented.props.options.map(o => o.value)], ['auto', 'mtp', 'dflash2', 'off']);
+  assert.doesNotMatch(text(unkEn.tree), /supported GPUs|is supported/i);
+  assert.doesNotMatch(text(unkEn.tree), /[\u4e00-\u9fff]/);
+});
+
+test('displays Requested (not enabled) for DFlash2 and verified actualDrafter when provided', () => {
+  const q4Df2 = {
+    model_name: 'qwen4-35b-a3b-compact',
+    exe: 'component:strata-q4-lite/strata-q4-lite',
+    args: ['--model', '/m/Qwen4-35B-A3B-Compact.strata'],
+    qwen4_mtp: '/m/Qwen4-35B-A3B-MTP.strata',
+    drafting: 'dflash2',
+  };
+  const reqZh = render(q4Df2, {
+    engineVersion: '0.1.58',
+    dflash2Served: true,
+    gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+  });
+  assert.match(text(reqZh.tree), /已请求：DFlash2/);
+  assert.doesNotMatch(text(reqZh.tree), /已启用 DFlash2/);
+
+  const reqEn = render(q4Df2, {
+    zh: false,
+    engineVersion: '0.1.58',
+    dflash2Served: true,
+    gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+  });
+  assert.match(text(reqEn.tree), /Requested: DFlash2/);
+  assert.doesNotMatch(text(reqEn.tree), /[\u4e00-\u9fff]/);
+
+  // With verified actualDrafter = 'mtp'
+  const liveZh = render(q4Df2, {
+    engineVersion: '0.1.58',
+    dflash2Served: true,
+    gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+    actualDrafter: 'mtp',
+  });
+  assert.match(text(liveZh.tree), /已请求：DFlash2；引擎实际：MTP/);
+
+  const liveEn = render(q4Df2, {
+    zh: false,
+    engineVersion: '0.1.58',
+    dflash2Served: true,
+    gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+    actualDrafter: 'mtp',
+  });
+  assert.match(text(liveEn.tree), /Requested: DFlash2; engine actual: MTP/);
+  assert.doesNotMatch(text(liveEn.tree), /[\u4e00-\u9fff]/);
+});

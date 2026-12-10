@@ -97,6 +97,8 @@ export function ConcurrencyCard({ draft, fieldValue, onFieldChange, zh, hardware
   const experimental = EXPERIMENTAL.filter(item => !serverDefaults || !core.CONCURRENCY_SERVER_DEFAULT_ENV.includes(item.env) || envSet(item.env));
   // The 1M-context warning lives with the context field; this note covers context × slots only.
   const longContext = (settings.context ?? 0) > core.TRAINED_CONTEXT && (current > 1 || plan.parallel > 1);
+  // Qwen4 draftingConcurrencyPolicy is conservative: silent on Auto/MTP/Off, only reporting confirmed
+  // explicit-DFlash2 blockers (strata-q4-lite multi-request and qwen4_loop).
   const draftingDecision = core.draftingFamilyOf(config) && core.engineServesDflash2(engine) === true
     ? core.draftingConcurrencyPolicy({ config: { ...config, parallel: Math.max(current, plan.parallel) }, engineVersion: engine, mac: os === 'mac', gpus: hardware?.gpus, dflash2Served: true })
     : null;
