@@ -4,6 +4,7 @@ import { Download, LoaderCircle } from 'lucide-react';
 import type { LogEntry, ServiceProfile, TaskStatus } from '@strata-manager/core';
 import * as core from '@strata-manager/core';
 import { Dialog } from '../components';
+import { DraftingHelp } from './DraftingHelp';
 
 interface Props { zh: boolean; profile: ServiceProfile; disabled: boolean }
 
@@ -55,12 +56,12 @@ export function Dflash2Download({ zh, profile, disabled }: Props) {
   const ready = (status.data?.ready === true && !tunedUpdate) || taskFinishedOk;
   const failed = task && (task.state === 'failed' || progress.result?.ok === false) ? (progress.result?.ok === false ? progress.result.message : task.message) : '';
   if (status.isPending && !task) return null;
-  if (ready && !running) return <p className="startup-drafting-hint" role="status" data-testid="dflash2-ready">{t('DFlash2 预测器已下载，下次启动时按当前策略启用。', 'The DFlash2 drafter is downloaded and ready for the next start.')}</p>;
-  if (!status.data?.fetchable && !task) return <p className="startup-drafting-hint" data-testid="dflash2-unavailable">{t('此运行环境不能下载 DFlash2（需要 Strata v0.2.10 或更新版本的本机安装）；未下载时将改用 MTP。', 'This runtime cannot download DFlash2 (it needs a local Strata v0.2.10 or newer install); without it Strata runs MTP.')}</p>;
+  if (ready && !running) return <p className="startup-drafting-hint dflash2-download-short" role="status" data-testid="dflash2-ready">{t('DFlash2 预测器已下载', 'DFlash2 drafter downloaded')}<DraftingHelp testId="dflash2-ready-help" label={t('预测器说明', 'About the drafter')} text={t('DFlash2 预测器已下载，下次启动时按当前策略启用。', 'The DFlash2 drafter is downloaded and ready for the next start.')}/></p>;
+  if (!status.data?.fetchable && !task) return <p className="startup-drafting-hint dflash2-download-short" data-testid="dflash2-unavailable">{t('此环境无法下载 DFlash2', 'DFlash2 download unavailable here')}<DraftingHelp testId="dflash2-unavailable-help" label={t('无法下载的原因', 'Why it is unavailable')} text={t('此运行环境不能下载 DFlash2（需要 Strata v0.2.10 或更新版本的本机安装）；未下载时将改用 MTP。', 'This runtime cannot download DFlash2 (it needs a local Strata v0.2.10 or newer install); without it Strata runs MTP.')}/></p>;
   const percent = progress.total && progress.done !== undefined ? Math.min(100, Math.round(progress.done / progress.total * 100)) : undefined;
   return <div className="dflash2-download" data-testid="dflash2-download">
     {!running && <div className="dflash2-download-row">
-      <span className="startup-drafting-hint">{copy.statusHint}</span>
+      <span className="startup-drafting-hint dflash2-download-short" data-testid="dflash2-status-short">{copy.tunedUpdate ? t('有微调版可更新', 'Tuned update available') : status.data?.ready === false ? t('DFlash2 未下载', 'DFlash2 not downloaded') : t('下载状态未确认', 'Download status unconfirmed')}<DraftingHelp testId="dflash2-status-help" label={t('下载说明', 'About the download')} text={copy.statusHint}/></span>
       <button type="button" data-testid="dflash2-download-button" disabled={disabled} onClick={() => setConfirm(true)}><Download size={14}/>{copy.buttonLabel}</button>
     </div>}
     {running && <div className="dflash2-download-progress" role="status" data-testid="dflash2-download-progress">
