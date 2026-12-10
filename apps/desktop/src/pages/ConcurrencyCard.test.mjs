@@ -116,3 +116,29 @@ test('Windows, AMD (hip) and DeepSeek keep both switches on engine 0.1.55, where
   }
   assert.match(text(render(base, { hardware: hw(32), engineVersion: '0.1.55', hostOs: 'windows', zh: false }).byId('concurrency-engine-defaults-elsewhere')), /only on Linux with NVIDIA \(CUDA\).*these switches still decide/);
 });
+
+test('Qwen4 concurrency drafting note: silent on Auto; warns only on confirmed strata-q4-lite multi-request or qwen4_loop with DFlash2', () => {
+  const q4Strata = {
+    model_name: 'qwen4-35b-a3b-compact',
+    exe: 'component:strata-q4-lite/strata-q4-lite',
+    parallel: 4,
+    args: ['--model', 'Qwen4-35B-A3B-Compact.strata', '--max-ctx', '32768'],
+  };
+  // Auto on Qwen4: no misleading Qwen3.8 drafting note
+  const autoView = render({ ...q4Strata, drafting: 'auto' }, { hardware: hw(32), engineVersion: '0.1.58', hostOs: 'linux' });
+  assert.equal(autoView.byId('concurrency-drafting-note'), undefined);
+
+  // Named dflash2 on strata-q4-lite with parallel > 1 -> blocked to MTP
+  const strataZh = render({ ...q4Strata, drafting: 'dflash2' }, { hardware: hw(32), engineVersion: '0.1.58', hostOs: 'linux' });
+  assert.match(text(strataZh.byId('concurrency-drafting-note')), /strata-q4-lite/);
+  const strataEn = render({ ...q4Strata, drafting: 'dflash2' }, { hardware: hw(32), engineVersion: '0.1.58', hostOs: 'linux', zh: false });
+  assert.match(text(strataEn.byId('concurrency-drafting-note')), /strata-q4-lite/);
+  assert.doesNotMatch(text(strataEn.byId('concurrency-drafting-note')), /[\u4e00-\u9fff]/);
+
+  // qwen4_loop with named dflash2 -> DFlash2 stripped
+  const loopZh = render({ ...q4Strata, parallel: 1, drafting: 'dflash2', qwen4_loop: '/m/Qwen4-35B-A3B-Loop.safetensors' }, { hardware: hw(32), engineVersion: '0.1.58', hostOs: 'linux' });
+  assert.match(text(loopZh.byId('concurrency-drafting-note')), /qwen4_loop/);
+  const loopEn = render({ ...q4Strata, parallel: 1, drafting: 'dflash2', qwen4_loop: '/m/Qwen4-35B-A3B-Loop.safetensors' }, { hardware: hw(32), engineVersion: '0.1.58', hostOs: 'linux', zh: false });
+  assert.match(text(loopEn.byId('concurrency-drafting-note')), /qwen4_loop/);
+  assert.doesNotMatch(text(loopEn.byId('concurrency-drafting-note')), /[\u4e00-\u9fff]/);
+});

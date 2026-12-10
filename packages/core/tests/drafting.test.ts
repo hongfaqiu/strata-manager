@@ -246,4 +246,138 @@ describe('drafting (upstream v0.2.6 drafting.py / drafting.ts)', () => {
     expect(customDflash2PackErrorMessage({ ok: false, error: 'unreadable', detail: 'permission denied' }, true)).toContain('permission denied');
     expect(customDflash2PackErrorMessage({ ok: false, error: 'unreadable', detail: 'permission denied' }, false)).toContain('permission denied');
   });
+
+  it('recognises Qwen4-35B-A3B in draftingFamilyOf and draftingChoices without changing Qwen3.8', () => {
+    for (const name of [
+      'qwen4-35b-a3b',
+      'qwen4-35b-a3b-compact',
+      'qwen4-35b-a3b-ud-q4_k_xl',
+      'qwen4-35b-a3b-gsq-rco-iq3_s',
+      'Qwen/Qwen4-35B-A3B',
+      'Qwen4-35B-A3B.strata',
+    ]) {
+      expect(draftingFamilyOf({ model_name: name })).toBe('qwen4');
+    }
+    for (const name of ['qwen3.6', 'qwen4-35b', 'qwen4-35b-a3b2', 'my-qwen4-35b-a3b']) {
+      expect(draftingFamilyOf({ model_name: name })).toBeNull();
+    }
+    // Renamed configs still recognised via exe or arch (upstream is_qwen4_model)
+    expect(draftingFamilyOf({ model_name: 'custom-local', exe: 'component:strata-q4-lite' })).toBe('qwen4');
+    expect(draftingFamilyOf({ model_name: 'custom-local', exe: 'component:strata-q4-lite/strata-q4-lite' })).toBe('qwen4');
+    expect(draftingFamilyOf({ model_name: 'custom-local', arch: 'qwen4exp_q4_lite' })).toBe('qwen4');
+    // Qwen3.8 check runs first and stays untouched
+    expect(draftingFamilyOf({ model_name: 'qwen3.8-flash-next-iq3_s' })).toBe('qwen');
+    expect(draftingFamilyOf({ model_name: 'qwen3.8-flash-next-gyro-v2' })).toBe('gyro');
+    expect(draftingFamilyOf({ model_name: 'qwen3.8-flash-next-unsloth-ud-q4_k_xl' })).toBe('unsloth');
+
+    expect(draftingChoices('qwen4', true)).toEqual(['auto', 'mtp', 'dflash2', 'off']);
+    expect(draftingChoices('qwen4', false)).toEqual(['auto', 'mtp', 'off']);
+    expect(draftingChoices('qwen4', null)).toEqual(['auto', 'mtp', 'off']);
+  });
+
+  it('applyDrafting never leaves mtp:false or qwen4_mtp_mode:off when enabling DFlash2/MTP/Auto (#8954)', () => {
+    const q4WithMtpFalse = { model_name: 'qwen4-35b-a3b-compact', args: [], drafting: 'off', mtp: false };
+    expect(applyDrafting(q4WithMtpFalse, 'dflash2', '0.1.58')).toEqual({
+      model_name: 'qwen4-35b-a3b-compact',
+      args: [],
+      drafting: 'dflash2',
+    });
+    // Unknown engine version refuses dflash2 rather than writing drafting:'dflash2' beside mtp:false
+    expect(applyDrafting(q4WithMtpFalse, 'dflash2', null)).toBe(q4WithMtpFalse);
+    expect(applyDrafting(q4WithMtpFalse, 'dflash2', '0.1.47')).toBe(q4WithMtpFalse);
+    // Qwen3.8 with mtp:false selecting dflash2 also strips mtp:false
+    expect(applyDrafting({ model_name: 'qwen3.8-flash-next-iq3_s', args: [], mtp: false }, 'dflash2', '0.1.58')).toEqual({
+      model_name: 'qwen3.8-flash-next-iq3_s',
+      args: [],
+      drafting: 'dflash2',
+    });
+    // Qwen4 with qwen4_mtp_mode:'off' strips that off-switch when switching to dflash2 / mtp / auto,
+    // keeps non-off values ('auto' / 'on'), and preserves 'off' when selecting 'off'.
+    const q4ModeOff = {
+      model_name: 'qwen4-35b-a3b-compact',
+      args: [],
+      qwen4_mtp: '/m/Qwen4-35B-A3B-MTP.strata',
+      qwen4_mtp_mode: 'off',
+      drafting: 'off',
+    };
+    expect(applyDrafting(q4ModeOff, 'dflash2', '0.1.58')).toEqual({
+      model_name: 'qwen4-35b-a3b-compact',
+      args: [],
+      qwen4_mtp: '/m/Qwen4-35B-A3B-MTP.strata',
+      drafting: 'dflash2',
+    });
+    expect(applyDrafting(q4ModeOff, 'mtp', '0.1.58')).toEqual({
+      model_name: 'qwen4-35b-a3b-compact',
+      args: [],
+      qwen4_mtp: '/m/Qwen4-35B-A3B-MTP.strata',
+      drafting: 'mtp',
+    });
+    expect(applyDrafting(q4ModeOff, 'auto', null)).toEqual({
+      model_name: 'qwen4-35b-a3b-compact',
+      args: [],
+      qwen4_mtp: '/m/Qwen4-35B-A3B-MTP.strata',
+      drafting: 'auto',
+    });
+    expect(applyDrafting(q4ModeOff, 'off', '0.1.58')).toEqual(q4ModeOff);
+    const q4ModeAuto = {
+      model_name: 'qwen4-35b-a3b-compact',
+      args: [],
+      qwen4_mtp: '/m/Qwen4-35B-A3B-MTP.strata',
+      qwen4_mtp_mode: 'auto',
+    };
+    expect(applyDrafting(q4ModeAuto, 'dflash2', '0.1.58')).toEqual({
+      ...q4ModeAuto,
+      drafting: 'dflash2',
+    });
+  });
+
+  it('handles Qwen4 concurrency policy conservatively (strata multi-request and qwen4_loop only)', () => {
+    // Auto on Qwen4 does not select DFlash2 -> no misleading concurrency note
+    const q4Auto = draftingConcurrencyPolicy({
+      config: { model_name: 'qwen4-35b-a3b-compact', exe: 'component:strata-q4-lite/strata-q4-lite', parallel: 4, drafting: 'auto' },
+      engineVersion: '0.1.58',
+      gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+      dflash2Served: true,
+    });
+    expect(q4Auto).toMatchObject({ reason: 'none', blockedToMtp: false, runsNamedBatchDflash2: false });
+    expect(draftingConcurrencyNote(q4Auto, true)).toBeNull();
+
+    // .strata tier + parallel > 1 + named dflash2 -> blocked upstream, falls back to MTP
+    const q4StrataMulti = draftingConcurrencyPolicy({
+      config: { model_name: 'qwen4-35b-a3b-compact', exe: 'component:strata-q4-lite/strata-q4-lite', parallel: 2, drafting: 'dflash2' },
+      engineVersion: '0.1.58',
+      gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+      dflash2Served: true,
+    });
+    expect(q4StrataMulti).toMatchObject({ reason: 'qwen4_strata_multi_request', blockedToMtp: true, runsNamedBatchDflash2: false });
+    expect(draftingConcurrencyNote(q4StrataMulti, true)).toContain('strata-q4-lite');
+    expect(draftingConcurrencyNote(q4StrataMulti, false)).toContain('strata-q4-lite');
+    expect(draftingConcurrencyNote(q4StrataMulti, false)).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // qwen4_loop + named dflash2 -> DFlash2 stripped upstream
+    const q4Loop = draftingConcurrencyPolicy({
+      config: {
+        model_name: 'qwen4-35b-a3b-ud-q4_k_xl',
+        exe: 'component:strata-q4-lite',
+        drafting: 'dflash2',
+        qwen4_loop: '/m/Qwen4-35B-A3B-Loop.safetensors',
+      },
+      engineVersion: '0.1.58',
+      gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+      dflash2Served: true,
+    });
+    expect(q4Loop).toMatchObject({ reason: 'qwen4_loop', blockedToMtp: false, runsNamedBatchDflash2: false });
+    expect(draftingConcurrencyNote(q4Loop, true)).toContain('qwen4_loop');
+    expect(draftingConcurrencyNote(q4Loop, false)).toContain('qwen4_loop');
+    expect(draftingConcurrencyNote(q4Loop, false)).not.toMatch(/[\u4e00-\u9fff]/);
+
+    // Qwen4 GGUF + parallel > 1 + named dflash2 without loop -> conservative (no note)
+    const q4GgufMulti = draftingConcurrencyPolicy({
+      config: { model_name: 'qwen4-35b-a3b-ud-q4_k_xl', exe: 'component:strata-q4-lite', parallel: 2, drafting: 'dflash2' },
+      engineVersion: '0.1.58',
+      gpus: [{ name: 'NVIDIA GeForce RTX 4090', vendor: 'nvidia' }],
+      dflash2Served: true,
+    });
+    expect(q4GgufMulti).toMatchObject({ reason: 'none', blockedToMtp: false, runsNamedBatchDflash2: false });
+  });
 });

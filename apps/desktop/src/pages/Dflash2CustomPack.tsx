@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { FolderOpen, LoaderCircle, X } from 'lucide-react';
 import type { JsonObject } from '@strata-manager/core';
 import * as core from '@strata-manager/core';
+import { DraftingHelp } from './DraftingHelp';
 
 export interface Dflash2CustomPackProps {
   zh: boolean;
@@ -86,13 +87,15 @@ export function Dflash2CustomPack({
         <div className="dflash2-custom-pack-copy">
           <strong className="dflash2-custom-pack-title">
             {t('使用自己的 DFlash2 pack 文件', 'Use your own DFlash2 pack file')}
+            <DraftingHelp
+              testId="dflash2-custom-pack-help"
+              label={t('自带 pack 说明', 'About your own pack')}
+              text={t(
+                '使用你自己提供的 DFlash2 草稿文件，不保证与所选主模型兼容。',
+                'Use a DFlash2 draft file you provide yourself; compatibility with the selected main model is not guaranteed.',
+              )}
+            />
           </strong>
-          <p className="startup-drafting-hint">
-            {t(
-              '使用你自己提供的 DFlash2 草稿文件，不保证与所选主模型兼容。',
-              'Use a DFlash2 draft file you provide yourself; compatibility with the selected main model is not guaranteed.',
-            )}
-          </p>
         </div>
         <button
           type="button"
