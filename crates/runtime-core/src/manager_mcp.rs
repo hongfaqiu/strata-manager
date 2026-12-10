@@ -62,7 +62,7 @@ pub fn tool_definitions() -> Vec<Value> {
             "strata_logs" => schema(json!({"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}), &[]),
             "strata_install" => schema(json!({
                 "family":{"type":"string","enum":["qwen","swift","coder","unsloth","qwen36","deepseek41","nvfp4","qwen4","ling32"]},
-                "quant":{"type":"string","enum":["Q2_0","IQ2_XS","IQ3_XXS","IQ3_S","IQ1_M","UD-IQ3_XXS","UD-IQ4_XS","UD-Q4_K_XL","UD-Q5_K_XL","UD-Q6_K_XL","Q8_0","IST-DAS-2.00bpw","IST-DAS-1.75bpw","IST-DAS-2.25bpw","NVFP4","NVFP4-NVIDIA","NVFP4-QAD","Compact","Balanced","Ultra","SQ-96"]},
+                "quant":{"type":"string","enum":["Q2_0","IQ2_XS","IQ3_XXS","IQ3_S","IQ1_M","UD-IQ3_XXS","UD-IQ4_XS","UD-Q4_K_XL","UD-Q5_K_XL","UD-Q6_K_XL","Q8_0","IST-DAS-2.00bpw","IST-DAS-1.75bpw","IST-DAS-2.25bpw","NVFP4","NVFP4-NVIDIA","NVFP4-QAD","Compact","Balanced","Ultra","GSQ-RCO-IQ2_S","GSQ-RCO-IQ3_XXS","GSQ-RCO-IQ3_S","SQ-96"]},
                 "context":{"type":"integer","minimum":512,"maximum":1048576,"default":8192},
                 "images":{"type":"boolean","default":false},
                 "confirm":{"type":"boolean","default":false}
@@ -491,6 +491,9 @@ mod tests {
             "UD-Q4_K_XL",
             "UD-IQ4_XS",
             "UD-IQ3_XXS",
+            "GSQ-RCO-IQ2_S",
+            "GSQ-RCO-IQ3_XXS",
+            "GSQ-RCO-IQ3_S",
         ] {
             assert!(quants.iter().any(|v| v == quant), "missing quant {quant}");
             let ok: InstallArguments = arguments(json!({

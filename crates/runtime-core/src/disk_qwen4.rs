@@ -1,12 +1,17 @@
-//! Qwen4-35B-A3B (upstream Strata 0.2.26+ `--family qwen4-35b-a3b`, checked against v0.2.27
-//! `terminal/strata_control/qwen4_family.py` and `qwen4_fit.py`): three `.strata` builds
-//! (`Compact`, `Balanced`, `Ultra`) plus three Unsloth dynamic GGUF builds (`UD-Q4_K_XL`,
-//! `UD-IQ4_XS`, `UD-IQ3_XXS`).
+//! Qwen4-35B-A3B (upstream Strata 0.2.26+ `--family qwen4-35b-a3b`, checked against v0.2.29
+//! tag `c9eea967` `terminal/strata_control/qwen4_family.py`, `qwen4_fit.py`, and `terminal/setup.py`):
+//! three `.strata` builds (`Compact`, `Balanced`, `Ultra`), three Unsloth dynamic GGUF builds
+//! (`UD-Q4_K_XL`, `UD-IQ4_XS`, `UD-IQ3_XXS`, sharing PLE IQ4_NL shard 2), and three ISTA-DASLab
+//! GSQ-RCO GGUF builds (`GSQ-RCO-IQ2_S`, `GSQ-RCO-IQ3_XXS`, `GSQ-RCO-IQ3_S`, Strata 0.2.29+ /
+//! `strata-q4-lite` 0.1.76+, NVIDIA & AMD only, sharing PLE Q8_0 shard 2).
 //!
 //! Where setup puts them: `<data>/models/qwen4-35b-a3b/` (`qwen4_folder`).
 //! GGUF builds also write extra prepared files beside the download (trunk view + iq_pack + MTP
-//! runtime, `GGUF_QUANTS[*].extra_gb`: 27.0 / 23.0 / 19.5 GB); those bytes are included in
-//! `required_additional_bytes_estimate`.
+//! runtime, `GGUF_QUANTS[*].extra_gb`: 27.0 / 23.0 / 19.5 GB for Unsloth UD; 15.5 / 17.5 / 19.5 GB
+//! for GSQ-RCO, where IQ3_S is upstream's estimate); those bytes are included in
+//! `required_additional_bytes_estimate`. Upstream `ple_extra` BF16 (40.96 GB) is not downloaded
+//! and not counted; upstream `run_env` (`STRATA_SPEC_COST=1` on IQ2_S / IQ3_S) is written by
+//! upstream `setup.py` at install time, not by Manager.
 
 use std::path::{Path, PathBuf};
 
@@ -27,10 +32,15 @@ pub(crate) const PLE_Q4: (&str, u64) = ("Qwen4-35B-A3B-PLE-Q4.gguf", 11_520_226_
 pub(crate) const MTP_FILE: (&str, u64) = ("Qwen4-35B-A3B-MTP.strata", 375_226_368);
 pub(crate) const VISION_FILE: (&str, u64) = ("Qwen4-35B-A3B-Vision.strata", 893_190_144);
 
-/// Shared companion files for Unsloth GGUF builds (shard 2 PLE table IQ4_NL + mmproj-BF16.gguf).
+/// Shared companion files for Unsloth UD GGUF builds (shard 2 PLE table IQ4_NL + mmproj-BF16.gguf).
 pub(crate) const GGUF_SHARD2: (&str, u64) = (
     "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
     11_520_258_240,
+);
+/// Shared PLE Q8_0 shard 2 for ISTA-DASLab GSQ-RCO GGUF builds (`qwen4_family.GGUF_PLE_SHARDS["Q8_0"]`).
+pub(crate) const GGUF_SHARD2_Q8_0: (&str, u64) = (
+    "Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
+    21_760_487_616,
 );
 pub(crate) const GGUF_MMPROJ: (&str, u64) = ("mmproj-BF16.gguf", 902_822_144);
 
@@ -48,18 +58,21 @@ pub(crate) struct Qwen4Set {
     /// Primary model file name and exact byte length (`qwen4_family.FILES` / `GGUF_QUANTS[*].shard1`).
     pub primary_file: &'static str,
     pub primary_bytes: u64,
+    /// Per-build PLE shard 2 for GGUF builds (`GGUF_SHARD2` for Unsloth UD, `GGUF_SHARD2_Q8_0` for GSQ-RCO); `None` for `.strata`.
+    pub shard2: Option<(&'static str, u64)>,
     /// Extra disk written on this PC beyond the download (`GGUF_QUANTS[*].extra_gb`: trunk view + iq_pack + MTP runtime).
     pub extra_gb: f64,
     /// `setup.py` `MODELS[*].ram_gb`: `ceil((model + PLE) / 1e9)`.
     pub ram_gb: f64,
 }
 
-pub(crate) const SETS: [Qwen4Set; 6] = [
+pub(crate) const SETS: [Qwen4Set; 9] = [
     Qwen4Set {
         model: "Compact",
         format: Format::Strata,
         primary_file: "Qwen4-35B-A3B-Compact.strata",
         primary_bytes: 11_489_329_152,
+        shard2: None,
         extra_gb: 0.0,
         ram_gb: 24.0,
     },
@@ -68,6 +81,7 @@ pub(crate) const SETS: [Qwen4Set; 6] = [
         format: Format::Strata,
         primary_file: "Qwen4-35B-A3B-Balanced.strata",
         primary_bytes: 22_636_199_936,
+        shard2: None,
         extra_gb: 0.0,
         ram_gb: 35.0,
     },
@@ -76,6 +90,7 @@ pub(crate) const SETS: [Qwen4Set; 6] = [
         format: Format::Strata,
         primary_file: "Qwen4-35B-A3B-Ultra.strata",
         primary_bytes: 28_078_309_376,
+        shard2: None,
         extra_gb: 0.0,
         ram_gb: 40.0,
     },
@@ -84,6 +99,7 @@ pub(crate) const SETS: [Qwen4Set; 6] = [
         format: Format::Gguf,
         primary_file: "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
         primary_bytes: 24_719_106_144,
+        shard2: Some(GGUF_SHARD2),
         extra_gb: 27.0,
         ram_gb: 37.0,
     },
@@ -92,6 +108,7 @@ pub(crate) const SETS: [Qwen4Set; 6] = [
         format: Format::Gguf,
         primary_file: "Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
         primary_bytes: 20_516_282_464,
+        shard2: Some(GGUF_SHARD2),
         extra_gb: 23.0,
         ram_gb: 33.0,
     },
@@ -100,13 +117,45 @@ pub(crate) const SETS: [Qwen4Set; 6] = [
         format: Format::Gguf,
         primary_file: "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
         primary_bytes: 17_214_963_808,
+        shard2: Some(GGUF_SHARD2),
         extra_gb: 19.5,
         ram_gb: 29.0,
+    },
+    // ISTA-DASLab GSQ-RCO GGUFs (v0.2.29 c9eea967; repo ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF @ 57c1c9fe6aeb68330d48cbe970f17e514896ba88)
+    Qwen4Set {
+        // (13_386_391_840 + 21_760_487_616 + 902_822_144) / 1e9 = 36.05 GB; ceil((13_386_391_840 + 21_760_487_616) / 1e9) = 36 GB
+        model: "GSQ-RCO-IQ2_S",
+        format: Format::Gguf,
+        primary_file: "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+        primary_bytes: 13_386_391_840,
+        shard2: Some(GGUF_SHARD2_Q8_0),
+        extra_gb: 15.5,
+        ram_gb: 36.0,
+    },
+    Qwen4Set {
+        // (15_537_914_144 + 21_760_487_616 + 902_822_144) / 1e9 = 38.20 GB; ceil((15_537_914_144 + 21_760_487_616) / 1e9) = 38 GB
+        model: "GSQ-RCO-IQ3_XXS",
+        format: Format::Gguf,
+        primary_file: "Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf",
+        primary_bytes: 15_537_914_144,
+        shard2: Some(GGUF_SHARD2_Q8_0),
+        extra_gb: 17.5,
+        ram_gb: 38.0,
+    },
+    Qwen4Set {
+        // (16_613_949_728 + 21_760_487_616 + 902_822_144) / 1e9 = 39.28 GB; ceil((16_613_949_728 + 21_760_487_616) / 1e9) = 39 GB; extra_gb upstream estimate
+        model: "GSQ-RCO-IQ3_S",
+        format: Format::Gguf,
+        primary_file: "Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf",
+        primary_bytes: 16_613_949_728,
+        shard2: Some(GGUF_SHARD2_Q8_0),
+        extra_gb: 19.5,
+        ram_gb: 39.0,
     },
 ];
 
 impl Qwen4Set {
-    /// Upstream run tag: `qwen4-35b-a3b-<build lower>`.
+    /// Upstream run tag (`qwen4_family.model_key` / `setup.py` `strata-<tag.lower()>.json`): `qwen4-35b-a3b-<build lower>`.
     pub(crate) fn tag(&self) -> String {
         format!("{TAG_PREFIX}{}", self.model.to_ascii_lowercase())
     }
@@ -120,11 +169,14 @@ impl Qwen4Set {
                 MTP_FILE,
                 VISION_FILE,
             ],
-            Format::Gguf => vec![
-                (self.primary_file, self.primary_bytes),
-                GGUF_SHARD2,
-                GGUF_MMPROJ,
-            ],
+            Format::Gguf => {
+                let mut files = vec![(self.primary_file, self.primary_bytes)];
+                if let Some(shard2) = self.shard2 {
+                    files.push(shard2);
+                }
+                files.push(GGUF_MMPROJ);
+                files
+            }
         }
     }
 
@@ -269,6 +321,40 @@ mod tests {
                     17_214_963_808 + 11_520_258_240 + 902_822_144,
                     19_500_000_000,
                 ),
+                (
+                    "GSQ-RCO-IQ2_S",
+                    "qwen4-35b-a3b-gsq-rco-iq2_s".to_owned(),
+                    13_386_391_840 + 21_760_487_616 + 902_822_144,
+                    15_500_000_000,
+                ),
+                (
+                    "GSQ-RCO-IQ3_XXS",
+                    "qwen4-35b-a3b-gsq-rco-iq3_xxs".to_owned(),
+                    15_537_914_144 + 21_760_487_616 + 902_822_144,
+                    17_500_000_000,
+                ),
+                (
+                    "GSQ-RCO-IQ3_S",
+                    "qwen4-35b-a3b-gsq-rco-iq3_s".to_owned(),
+                    16_613_949_728 + 21_760_487_616 + 902_822_144,
+                    19_500_000_000,
+                ),
+            ]
+        );
+        assert_eq!(
+            set("GSQ-RCO-IQ2_S").unwrap().file_names(),
+            vec![
+                "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf",
+                "Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
+                "mmproj-BF16.gguf",
+            ]
+        );
+        assert_eq!(
+            set("UD-IQ3_XXS").unwrap().file_names(),
+            vec![
+                "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+                "Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+                "mmproj-BF16.gguf",
             ]
         );
         assert!(set("IQ3_S").is_none());
@@ -310,11 +396,70 @@ mod tests {
             Some(gguf_set.download_bytes() + 27 * GB + 2 * GB)
         );
 
-        let xxs = plan(&root, data, "UD-IQ3_XXS").unwrap();
+        let xxs = plan(&root, data.clone(), "UD-IQ3_XXS").unwrap();
         let xxs_set = set("UD-IQ3_XXS").unwrap();
         assert_eq!(
             xxs.report.volumes[0].required_additional_bytes_estimate,
             xxs_set.download_bytes() + 19_500_000_000
+        );
+
+        // GSQ-RCO builds use the Q8_0 PLE shard 2 (21_760_487_616 B) and their own extra_gb.
+        for (quant, expected_download, expected_extra) in [
+            (
+                "GSQ-RCO-IQ2_S",
+                13_386_391_840 + 21_760_487_616 + 902_822_144,
+                15_500_000_000_u64,
+            ),
+            (
+                "GSQ-RCO-IQ3_XXS",
+                15_537_914_144 + 21_760_487_616 + 902_822_144,
+                17_500_000_000_u64,
+            ),
+            (
+                "GSQ-RCO-IQ3_S",
+                16_613_949_728 + 21_760_487_616 + 902_822_144,
+                19_500_000_000_u64,
+            ),
+        ] {
+            let gsq = plan(&root, data.clone(), quant).unwrap();
+            assert_eq!(
+                gsq.report.model_download_bytes_estimate,
+                Some(expected_download)
+            );
+            assert_eq!(
+                gsq.report.volumes[0].required_additional_bytes_estimate,
+                expected_download + expected_extra
+            );
+            assert_eq!(
+                gsq.report.additional_bytes_estimate,
+                Some(expected_download + expected_extra + 2 * GB)
+            );
+        }
+
+        // Resume (.part) accounting works identically for GSQ-RCO shard1 and Q8_0 shard2.
+        let folder = data.join("models").join(UPSTREAM_FAMILY);
+        fs::create_dir_all(&folder).unwrap();
+        let partial_shard1 = 4096_u64;
+        let partial_shard2 = 8192_u64;
+        fs::write(
+            folder.join("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf.part"),
+            vec![0_u8; partial_shard1 as usize],
+        )
+        .unwrap();
+        fs::write(
+            folder.join("Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf.part"),
+            vec![0_u8; partial_shard2 as usize],
+        )
+        .unwrap();
+        let resumed = plan(&root, data, "GSQ-RCO-IQ2_S").unwrap();
+        let full = set("GSQ-RCO-IQ2_S").unwrap().download_bytes();
+        assert_eq!(
+            resumed.report.reusable_model_bytes,
+            partial_shard1 + partial_shard2
+        );
+        assert_eq!(
+            resumed.report.model_download_bytes_estimate,
+            Some(full - partial_shard1 - partial_shard2)
         );
     }
 }
