@@ -1157,10 +1157,16 @@ fn resolve(root: &Path, value: &str) -> PathBuf {
     }
 }
 fn engine_metadata(profile: &ServiceProfile, config: &Value) -> Result<Value, String> {
-    let exe = resolve(
-        &config_cwd(profile, config)?,
-        config["exe"].as_str().ok_or("配置缺少 exe")?,
-    );
+    let raw_exe = config["exe"].as_str().ok_or("配置缺少 exe")?;
+    if crate::component_engine::is_reference(raw_exe) {
+        let component = crate::component_engine::resolve(raw_exe, config)
+            .map_err(|why| crate::component_engine::explain_component_error(&why))?;
+        return Ok(json!({
+            "version": component.version,
+            "backend": component.backend,
+        }));
+    }
+    let exe = resolve(&config_cwd(profile, config)?, raw_exe);
     let path = exe.parent().ok_or("引擎目录无效")?.join("BUILD.json");
     if fs::metadata(&path)
         .map_err(|_| "引擎缺少 BUILD.json，无法选择已验证更新；请保留现有安装并使用受管安装器准备")?
@@ -4466,5 +4472,68 @@ mod tests {
             f.state.registered_profile(&f.old.id).unwrap().install_dir,
             f.old.install_dir
         );
+    }
+
+    #[test]
+    fn engine_metadata_resolves_component_reference_engines() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("runtime");
+        let components = temp.path().join("components");
+        let empty = temp.path().join("empty");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir_all(&empty).unwrap();
+        let platform = crate::component_engine::host_platform();
+        let entry = if cfg!(windows) {
+            "strata-q4-lite.exe"
+        } else {
+            "strata-q4-lite"
+        };
+        let pkg = components
+            .join("shapes")
+            .join("q4_lite")
+            .join("engine")
+            .join(format!("0.2.29-{platform}-cuda"));
+        fs::create_dir_all(&pkg).unwrap();
+        fs::write(pkg.join(entry), b"engine").unwrap();
+        fs::write(
+            pkg.join("engine-component.json"),
+            json!({
+                "schema_version": 2,
+                "id": "strata-q4-lite",
+                "name": "strata-q4-lite",
+                "shape": "q4_lite",
+                "version": "0.2.29",
+                "platform": platform,
+                "backend": "cuda",
+                "entrypoint": entry,
+                "build_id": "fixture",
+                "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let profile = ServiceProfile {
+            id: "comp-meta".into(),
+            name: "comp-meta".into(),
+            base_url: "http://127.0.0.1:18081".into(),
+            install_dir: root.to_string_lossy().into(),
+            python_path: String::new(),
+            config_path: root.join("strata.json").to_string_lossy().into(),
+            managed: true,
+        };
+        let config = json!({
+            "exe": "component:strata-q4-lite",
+            "cwd": root,
+        });
+        crate::component_engine::with_components_dir(&components, || {
+            let meta = engine_metadata(&profile, &config).unwrap();
+            assert_eq!(meta["version"], json!("0.2.29"));
+            assert_eq!(meta["backend"], json!("cuda"));
+        });
+        crate::component_engine::with_components_dir(&empty, || {
+            let error = engine_metadata(&profile, &config).unwrap_err();
+            assert!(error.contains("strata-q4-lite"), "{error}");
+            assert!(!error.contains("BUILD.json"), "{error}");
+        });
     }
 }
