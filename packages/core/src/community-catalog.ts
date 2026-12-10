@@ -30,8 +30,8 @@ export const SETUP_FAMILY_QUANTS: Record<string, readonly string[]> = {
   gyro: ['TQ1_0', 'TQ2_0'],
   // Ready-made NVFP4 packs (NVFP4_REPOS file lists, not GGUF shards): installed only from the official catalog.
   nvfp4: ['NVFP4', 'NVFP4-NVIDIA', 'NVFP4-QAD'],
-  // Qwen4-35B-A3B (Strata 0.2.26+, upstream --family qwen4-35b-a3b): .strata builds + Unsloth UD GGUFs.
-  qwen4: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS'],
+  // Qwen4-35B-A3B (Strata 0.2.26+, upstream --family qwen4-35b-a3b): .strata builds + Unsloth UD GGUFs + ISTA-DASLab GSQ-RCO GGUFs (0.2.29+).
+  qwen4: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S'],
   // inclusionAI Ling-3.2-Air (Strata 0.2.25+, upstream --family ling-3.2-air): SQ-96 .strata + MTP.
   ling32: ['SQ-96'],
 };

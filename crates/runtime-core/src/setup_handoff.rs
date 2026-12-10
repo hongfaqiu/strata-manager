@@ -1592,6 +1592,21 @@ sys.exit(spec.get('exit',0))
                 "strata-qwen4-35b-a3b-ud-iq3_xxs.json",
                 "qwen4-35b-a3b-ud-iq3_xxs",
             ),
+            (
+                "GSQ-RCO-IQ2_S",
+                "strata-qwen4-35b-a3b-gsq-rco-iq2_s.json",
+                "qwen4-35b-a3b-gsq-rco-iq2_s",
+            ),
+            (
+                "GSQ-RCO-IQ3_XXS",
+                "strata-qwen4-35b-a3b-gsq-rco-iq3_xxs.json",
+                "qwen4-35b-a3b-gsq-rco-iq3_xxs",
+            ),
+            (
+                "GSQ-RCO-IQ3_S",
+                "strata-qwen4-35b-a3b-gsq-rco-iq3_s.json",
+                "qwen4-35b-a3b-gsq-rco-iq3_s",
+            ),
         ] {
             let intent = SetupIntent {
                 profile: base_profile.clone(),

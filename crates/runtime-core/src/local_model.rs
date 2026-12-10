@@ -74,7 +74,7 @@ pub fn setup_supports(family: &str, quant: &str) -> bool {
         "deepseek41" => crate::disk::DSV41_SETS.iter().any(|set| set.model == quant),
         // setup.py FAMILIES nvfp4 (ready-made packs, NVIDIA only): NVFP4, NVFP4-NVIDIA, NVFP4-QAD (prepared here).
         "nvfp4" => crate::disk::nvfp4::set(quant).is_some(),
-        // Strata 0.2.26+ Qwen4-35B-A3B (upstream --family qwen4-35b-a3b): .strata builds + Unsloth UD GGUFs.
+        // Strata 0.2.26+ Qwen4-35B-A3B (upstream --family qwen4-35b-a3b): .strata builds + Unsloth UD GGUFs + GSQ-RCO GGUFs (0.2.29+).
         "qwen4" => crate::disk::qwen4::set(quant).is_some(),
         // Strata 0.2.25+ inclusionAI Ling-3.2-Air (upstream --family ling-3.2-air): SQ-96 .strata + MTP.
         "ling32" => crate::disk::ling32::set(quant).is_some(),
@@ -2232,6 +2232,9 @@ mod tests {
             "UD-Q4_K_XL",
             "UD-IQ4_XS",
             "UD-IQ3_XXS",
+            "GSQ-RCO-IQ2_S",
+            "GSQ-RCO-IQ3_XXS",
+            "GSQ-RCO-IQ3_S",
         ] {
             assert!(
                 setup_supports("qwen4", quant),

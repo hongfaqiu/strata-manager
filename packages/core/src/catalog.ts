@@ -2,9 +2,10 @@
  * Checked against Niko1221/Strata v0.2.11 (docs/MODELS.md, setup.py MODELS / OWN_PATH_FAMILIES).
  * Qwen4-35B-A3B 自 Strata 0.2.26 发布，来源 strata_control/qwen4_family.py + qwen4_fit.py。
  * Ling-3.2-Air 自 Strata 0.2.25 发布，来源 strata_control/ling32_family.py + data/ling32-sources.json。
- * Runtime versions can differ; qwen36 needs >= 0.1.45; Unsloth v3.1 needs >= 0.1.57; UD-Q5/Q6 need >= 0.1.44; qwen4 needs >= 0.1.74 (strata-q4-lite). */
+ * Runtime versions can differ; qwen36 needs >= 0.1.45; Unsloth v3.1 needs >= 0.1.57; UD-Q5/Q6 need >= 0.1.44; qwen4 needs >= 0.1.74 (strata-q4-lite; GSQ-RCO builds need >= 0.1.76 and Strata 0.2.29). */
 export const UPSTREAM_REVISION = 'c3b3f5035506f3e966f1b4b7b188aeaabae92f1d';
 export type CatalogFamily = 'qwen' | 'swift' | 'coder' | 'unsloth' | 'qwen36' | 'deepseek41' | 'nvfp4' | 'qwen4' | 'ling32';
+export type CatalogQuantBackend = 'nvidia' | 'amd';
 /** Official catalog families currently marked experimental in Manager (shown on older Strata releases with an update gate and badge). */
 export const EXPERIMENTAL_CATALOG_FAMILIES: readonly CatalogFamily[] = ['qwen4', 'ling32'];
 export const isExperimentalCatalogFamily = (family: string): boolean =>
@@ -31,6 +32,8 @@ export interface CatalogQuantInfo {
   prepareGB?: number;
   /** Extra disk written on this PC beyond the download (GB = 10^9 bytes), from upstream qwen4_family.GGUF_QUANTS[*].extra_gb (trunk view + iq_pack + MTP runtime). */
   extraDiskGB?: number;
+  /** GPU backends whose engine kernels support this quant (e.g. Qwen4 GSQ-RCO in Strata 0.2.29: NVIDIA / AMD only). */
+  backends?: readonly CatalogQuantBackend[];
 }
 export interface CatalogShapeEngine {
   /** Upstream shape directory name under `<components>/shapes/<shape>`, e.g. `q4_lite`. */
@@ -67,7 +70,7 @@ export interface CatalogModel {
 
 const source = `https://github.com/Niko1221/Strata/blob/${UPSTREAM_REVISION}/setup.py`;
 const DEEPSEEK41_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.9/setup.py';
-const QWEN4_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.27/terminal/strata_control/qwen4_family.py';
+const QWEN4_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.29/terminal/strata_control/qwen4_family.py';
 const LING32_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.27/terminal/strata_control/ling32_family.py';
 const snapshotDate = '2026-11-05';
 export const MODEL_CATALOG: CatalogModel[] = [
@@ -132,18 +135,26 @@ export const MODEL_CATALOG: CatalogModel[] = [
       'NVFP4-QAD': { downloadGB: 102.2, ramGB: 80, nvidiaOnly: true, minEngine: '0.1.45', prepareGB: 110,
         qualityNote: { zh: 'NVIDIA 为 FP4 训练的版本（FP4-Local），短提示略快。', en: "NVIDIA's FP4-trained checkpoint (FP4-Local), slightly faster on short prompts." } },
     } },
-  // Strata 0.2.26+ Qwen4-35B-A3B (upstream --family qwen4-35b-a3b; checked against v0.2.27 strata_control/qwen4_family.py + qwen4_fit.py + setup.py).
-  // Engine: component strata-q4-lite (0.1.74+ required for .strata tiers). Vision is off in Manager (NVIDIA/AMD in-app vision not ready in 0.2.27).
+  // Strata 0.2.26+ Qwen4-35B-A3B (upstream --family qwen4-35b-a3b; checked against v0.2.29 tag c9eea967 terminal/strata_control/qwen4_family.py + qwen4_fit.py + terminal/setup.py).
+  // Engine: component strata-q4-lite (0.1.74+ for .strata / Unsloth UD tiers; 0.1.76+ for GSQ-RCO builds per ENGINE_FEATURE_MIN["gsq_rco"]).
+  // App release floor: 0.2.26+ for family; 0.2.29+ for GSQ-RCO builds per APP_FEATURE_MIN["gsq_rco"]. Vision is off in Manager.
+  // GSQ-RCO builds (ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF @ 57c1c9fe6aeb68330d48cbe970f17e514896ba88, files at repo root):
+  //   shared PLE Q8_0 shard2: Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf (21_760_487_616 B, sha256 537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e)
+  //   shared mmproj: mmproj-BF16.gguf (902_822_144 B, sha256 db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e)
+  //   upstream run_env (STRATA_SPEC_COST=1 on GSQ-RCO-IQ2_S and GSQ-RCO-IQ3_S; none on GSQ-RCO-IQ3_XXS) is written by upstream setup.py at install time, not by Manager.
+  //   upstream ple_extra BF16 (Qwen4-35B-A3B-ngram-BF16.gguf, 40.96 GB) is not downloaded by Strata and not counted here.
+  //   v0.2.29 backends=("cuda", "hip"): NVIDIA / AMD only (Intel SYCL and Metal have no kernels in 0.2.29).
   // downloadGB (GB = 10^9 bytes):
   //   .strata = BUILD_BYTES + PLE Q4 (11.520 GB) + MTP (0.375 GB) + Vision (0.893 GB) (Loop 0.147 GB excluded by default)
-  //   GGUF    = GGUF_QUANTS[*].shard1 + shard2 PLE IQ4_NL (11.520 GB) + mmproj-BF16.gguf (0.903 GB)
+  //   UD GGUF = GGUF_QUANTS[*].shard1 + shard2 PLE IQ4_NL (11.520 GB) + mmproj-BF16.gguf (0.903 GB)
+  //   GSQ-RCO = GGUF_QUANTS[*].shard1 + shard2 PLE Q8_0 (21.760 GB) + mmproj-BF16.gguf (0.903 GB)
   // ramGB (upstream setup.py MODELS[*].ram_gb):
   //   .strata = ceil(qwen4_fit.disk_gb(build, "Q4", False, False, False)) = ceil((BUILD_BYTES + PLE_Q4) / 1e9)
-  //   GGUF    = ceil((GGUF_QUANTS[*].shard1 + GGUF_PLE_BYTES) / 1e9)
+  //   GGUF    = ceil((GGUF_QUANTS[*].shard1 + GGUF_PLE_SHARDS[ple]) / 1e9)
   // extraDiskGB (upstream qwen4_family.GGUF_QUANTS[*].extra_gb): trunk view + iq_pack + MTP runtime written on disk beyond the download.
   { id: 'qwen4', family: 'qwen4', name: 'Qwen4-35B-A3B',
-    quants: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS'],
-    images: false, source: QWEN4_SOURCE, snapshotDate: '2026-12-04', minRelease: '0.2.26', minEngine: '0.1.74',
+    quants: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S'],
+    images: false, source: QWEN4_SOURCE, snapshotDate: '2026-12-10', minRelease: '0.2.26', minEngine: '0.1.74',
     shapeEngine: { shape: 'q4_lite', label: 'strata-q4-lite' },
     quantInfo: {
       Compact: {
@@ -192,6 +203,39 @@ export const MODEL_CATALOG: CatalogModel[] = [
         qualityNote: {
           zh: 'Unsloth 最小动态量化 GGUF（17.21 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），面向 12–16 GB 显卡，安装时另写约 19.5 GB；Intel Arc 目前只能用 UD GGUF 档。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
           en: 'Smallest Unsloth dynamic GGUF (17.21 GB + shared PLE 11.52 GB + mmproj 0.90 GB), for 12–16 GB GPUs; install writes ~19.5 GB extra. Intel Arc currently only runs the UD GGUF builds. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+        },
+      },
+      'GSQ-RCO-IQ2_S': {
+        // repo: ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF @ 57c1c9fe6aeb68330d48cbe970f17e514896ba88 (root)
+        // shard1: Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf (13_386_391_840 B, sha256 d7d93422aa6c6dc9b98aec2e641f4d623c01345e51a7252056694c794e09af11)
+        // (13_386_391_840 + 21_760_487_616 + 902_822_144) / 1e9 = 36.0497016 -> 36.05; ceil((13_386_391_840 + 21_760_487_616) / 1e9) = 36
+        // extra_gb = 15.5; vram_min_gib = 14.0; upstream run_env STRATA_SPEC_COST=1 (written by upstream setup, not Manager)
+        downloadGB: 36.05, ramGB: 36, extraDiskGB: 15.5, experimental: true, minEngine: '0.1.76', minRelease: '0.2.29', backends: ['nvidia', 'amd'],
+        qualityNote: {
+          zh: 'ISTA-DASLab 的 GSQ-RCO GGUF，2.75 bits/权重，文件内自带草稿层（MTP）；下载 36.05 GB = 主文件 13.39 GB + 共用 PLE 表 21.76 GB + mmproj 0.90 GB；安装时另写约 15.5 GB；完整放入显存约需 14 GB 显存；仅 NVIDIA / AMD；需要 strata-q4-lite 0.1.76 与 Strata 0.2.29；上游标注为社区支持。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
+          en: 'ISTA-DASLab GSQ-RCO GGUF, 2.75 bits/weight, with built-in draft layer (MTP); 36.05 GB download = 13.39 GB primary file + 21.76 GB shared PLE table + 0.90 GB mmproj; install writes ~15.5 GB extra; ~14 GB VRAM to hold the trunk on GPU; NVIDIA / AMD only; requires strata-q4-lite 0.1.76 and Strata 0.2.29; marked community-supported upstream. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+        },
+      },
+      'GSQ-RCO-IQ3_XXS': {
+        // repo: ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF @ 57c1c9fe6aeb68330d48cbe970f17e514896ba88 (root)
+        // shard1: Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf (15_537_914_144 B, sha256 6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033)
+        // (15_537_914_144 + 21_760_487_616 + 902_822_144) / 1e9 = 38.201223904 -> 38.20; ceil((15_537_914_144 + 21_760_487_616) / 1e9) = 38
+        // extra_gb = 17.5; vram_min_gib = 16.0; no upstream run_env
+        downloadGB: 38.2, ramGB: 38, extraDiskGB: 17.5, experimental: true, minEngine: '0.1.76', minRelease: '0.2.29', backends: ['nvidia', 'amd'],
+        qualityNote: {
+          zh: 'ISTA-DASLab 的 GSQ-RCO GGUF，3.25 bits/权重，文件内自带草稿层（MTP）；下载 38.20 GB = 主文件 15.54 GB + 共用 PLE 表 21.76 GB + mmproj 0.90 GB；安装时另写约 17.5 GB；完整放入显存约需 16 GB 显存；仅 NVIDIA / AMD；需要 strata-q4-lite 0.1.76 与 Strata 0.2.29；上游标注为社区支持。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
+          en: 'ISTA-DASLab GSQ-RCO GGUF, 3.25 bits/weight, with built-in draft layer (MTP); 38.20 GB download = 15.54 GB primary file + 21.76 GB shared PLE table + 0.90 GB mmproj; install writes ~17.5 GB extra; ~16 GB VRAM to hold the trunk on GPU; NVIDIA / AMD only; requires strata-q4-lite 0.1.76 and Strata 0.2.29; marked community-supported upstream. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
+        },
+      },
+      'GSQ-RCO-IQ3_S': {
+        // repo: ISTA-DASLab/Qwen4-35B-A3B-GSQ-RCO-GGUF @ 57c1c9fe6aeb68330d48cbe970f17e514896ba88 (root)
+        // shard1: Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf (16_613_949_728 B, sha256 4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6)
+        // (16_613_949_728 + 21_760_487_616 + 902_822_144) / 1e9 = 39.277259488 -> 39.28; ceil((16_613_949_728 + 21_760_487_616) / 1e9) = 39
+        // extra_gb = 19.5 (upstream estimate scaled from IQ3_XXS); vram_min_gib = 18.0 (upstream estimate); upstream run_env STRATA_SPEC_COST=1 (written by upstream setup, not Manager)
+        downloadGB: 39.28, ramGB: 39, extraDiskGB: 19.5, experimental: true, minEngine: '0.1.76', minRelease: '0.2.29', backends: ['nvidia', 'amd'],
+        qualityNote: {
+          zh: 'ISTA-DASLab 的 GSQ-RCO GGUF，3.50 bits/权重，文件内自带草稿层（MTP）；下载 39.28 GB = 主文件 16.61 GB + 共用 PLE 表 21.76 GB + mmproj 0.90 GB；安装时另写约 19.5 GB（上游估算）；完整放入显存约需 18 GB 显存（上游估算）；仅 NVIDIA / AMD；需要 strata-q4-lite 0.1.76 与 Strata 0.2.29；上游标注为社区支持。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
+          en: 'ISTA-DASLab GSQ-RCO GGUF, 3.50 bits/weight, with built-in draft layer (MTP); 39.28 GB download = 16.61 GB primary file + 21.76 GB shared PLE table + 0.90 GB mmproj; install writes ~19.5 GB extra (upstream estimate); ~18 GB VRAM to hold the trunk on GPU (upstream estimate); NVIDIA / AMD only; requires strata-q4-lite 0.1.76 and Strata 0.2.29; marked community-supported upstream. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
         },
       },
     } },
@@ -375,6 +419,43 @@ export function catalogQuantEngineGate(family: string, quant: string, runtimeVer
   const minEngine = model?.quantInfo[quant]?.minEngine;
   if (!minEngine) return null;
   return { minEngine, ok: versionAtLeast(runtimeVersion, minEngine) };
+}
+
+export interface QuantBackendGate {
+  backends: readonly CatalogQuantBackend[];
+  ok: boolean;
+}
+
+const GPU_BACKEND_PATTERNS: Record<CatalogQuantBackend, RegExp> = {
+  nvidia: /nvidia|geforce|rtx|quadro|tesla|\bgb10\b/i,
+  amd: /amd|radeon|\brx\s?\d/i,
+};
+
+/**
+ * Whether any known GPU line matches at least one allowed backend.
+ * Mirrors `nvidiaCardPossible`: unknown/empty GPU list is allowed (let upstream setup decide);
+ * mixed GPUs (e.g. Intel + NVIDIA) are allowed when any line matches.
+ */
+export function quantBackendPossible(
+  backends: readonly CatalogQuantBackend[] | undefined,
+  gpus?: readonly string[] | null,
+): boolean {
+  if (!backends?.length) return true;
+  const lines = (gpus ?? []).map(line => line.trim()).filter(Boolean);
+  if (!lines.length) return true;
+  return lines.some(line => backends.some(backend => GPU_BACKEND_PATTERNS[backend].test(line)));
+}
+
+/** GPU backend gate for a catalog quant: null when the quant has no backend restriction. */
+export function catalogQuantBackendGate(
+  family: string,
+  quant: string,
+  gpus?: readonly string[] | null,
+): QuantBackendGate | null {
+  const model = MODEL_CATALOG.find(entry => entry.family === family);
+  const backends = model?.quantInfo[quant]?.backends;
+  if (!backends?.length) return null;
+  return { backends, ok: quantBackendPossible(backends, gpus) };
 }
 
 /** Whether a model's context is locked to `fixedContext` on this Strata release (no `contextChoicesRelease`, or an older/unknown release). */

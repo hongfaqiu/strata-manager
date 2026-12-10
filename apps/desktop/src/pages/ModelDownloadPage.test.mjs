@@ -812,3 +812,160 @@ test('existingModelEngineGates: shape families gate on the shape engine, other f
   assert.equal(idle.shapeEngineGate, null);
   assert.equal(idle.engineGate, null);
 });
+
+test('Qwen4 GSQ-RCO builds enforce 0.2.29 release filter, 0.1.76 strata-q4-lite gate, and NVIDIA/AMD backend filter in zh and en', () => {
+  const gsqQuants = ['GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S'];
+  const selectQwen4 = (ui, props) => {
+    let tree = ui.render(props);
+    const qwen4Btn = nodes(tree).find(node => node.type === 'button' && textOf(node).includes('Qwen4-35B-A3B'));
+    assert.ok(qwen4Btn, 'Qwen4 row must be rendered in catalog');
+    qwen4Btn.props.onClick();
+    return ui.render(props);
+  };
+  const variantLabels = tree => nodes(tree).filter(node => node.type === 'label' && node.props?.['data-quant']);
+
+  // 1. Release 0.2.28 hides the three GSQ-RCO builds; 0.2.29 shows all nine.
+  {
+    const uiOld = makePageFixture();
+    const treeOld = selectQwen4(uiOld, {
+      language: 'zh-CN',
+      gpus: ['NVIDIA GeForce RTX 5090, 581.15, 32607 MiB'],
+      runtimeVersions: [{ installDir: runtimeFixture.installDir, runtimeVersion: '0.1.76', releaseVersion: '0.2.28', shapeEngineVersions: { q4_lite: '0.1.76' } }],
+    });
+    const quantsOld = variantLabels(treeOld).map(n => n.props['data-quant']);
+    assert.equal(quantsOld.length, 6);
+    for (const q of gsqQuants) assert.ok(!quantsOld.includes(q), `0.2.28 must hide ${q}`);
+
+    const uiNew = makePageFixture();
+    const treeNew = selectQwen4(uiNew, {
+      language: 'zh-CN',
+      gpus: ['NVIDIA GeForce RTX 5090, 581.15, 32607 MiB'],
+      runtimeVersions: [{ installDir: runtimeFixture.installDir, runtimeVersion: '0.1.76', releaseVersion: '0.2.29', shapeEngineVersions: { q4_lite: '0.1.76' } }],
+    });
+    const quantsNew = variantLabels(treeNew).map(n => n.props['data-quant']);
+    assert.equal(quantsNew.length, 9);
+    for (const q of gsqQuants) assert.ok(quantsNew.includes(q), `0.2.29 must list ${q}`);
+  }
+
+  // 2. Selecting GSQ-RCO-IQ2_S with strata-q4-lite 0.1.75.1 disables prepare with shape-engine-too-old (needs 0.1.76); 0.1.76 enables it.
+  for (const language of ['zh-CN', 'en']) {
+    const ui = makePageFixture();
+    const baseProps = {
+      language,
+      gpus: ['NVIDIA GeForce RTX 5090, 581.15, 32607 MiB'],
+      runtimeVersions: [{ installDir: runtimeFixture.installDir, runtimeVersion: '0.1.75.1', releaseVersion: '0.2.29', shapeEngineVersions: { q4_lite: '0.1.75.1' } }],
+    };
+    let tree = selectQwen4(ui, baseProps);
+    const gsqRadio = nodes(tree).find(node => node.type === 'Radio' && node.props?.value === 'GSQ-RCO-IQ2_S');
+    assert.ok(gsqRadio, `${language}: GSQ-RCO-IQ2_S radio must exist`);
+    assert.equal(gsqRadio.props.disabled, false);
+    gsqRadio.props.onChange();
+    tree = ui.render(baseProps);
+
+    assert.equal(byTestId(tree, 'model-download-prepare-btn').props.disabled, true);
+    assert.equal(byTestId(tree, 'model-download-prepare-status').props['data-reason'], 'shape-engine-too-old');
+    const gateErr = byTestId(tree, 'shape-engine-gate-error');
+    assert.ok(gateErr);
+    const errText = textOf(gateErr);
+    assert.match(errText, /0\.1\.75\.1/);
+    assert.match(errText, /0\.1\.76/);
+    if (language === 'en') {
+      assert.doesNotMatch(errText, /[\u4e00-\u9fff]/);
+      assert.doesNotMatch(textOf(byTestId(tree, 'model-download-prepare-status')), /[\u4e00-\u9fff]/);
+    }
+
+    // Upgrading strata-q4-lite to 0.1.76 unlocks the same selection.
+    const okTree = ui.render({
+      ...baseProps,
+      runtimeVersions: [{ installDir: runtimeFixture.installDir, runtimeVersion: '0.1.75.1', releaseVersion: '0.2.29', shapeEngineVersions: { q4_lite: '0.1.76' } }],
+    });
+    assert.equal(byTestId(okTree, 'model-download-prepare-btn').props.disabled, false);
+    assert.equal(byTestId(okTree, 'model-download-prepare-status').props['data-reason'], 'ready');
+    assert.equal(byTestId(okTree, 'shape-engine-gate-error'), undefined);
+  }
+
+  // 3. Intel-only GPU greys out and disables the three GSQ-RCO rows with a bilingual reason (zero CJK in English).
+  for (const language of ['zh-CN', 'en']) {
+    const ui = makePageFixture();
+    const tree = selectQwen4(ui, {
+      language,
+      gpus: ['Intel(R) Arc(TM) A770'],
+      runtimeVersions: [{ installDir: runtimeFixture.installDir, runtimeVersion: '0.1.76', releaseVersion: '0.2.29', shapeEngineVersions: { q4_lite: '0.1.76' } }],
+    });
+    const labels = variantLabels(tree);
+    for (const label of labels) {
+      const q = label.props['data-quant'];
+      const isGsq = gsqQuants.includes(q);
+      const radio = nodes(label).find(node => node.type === 'Radio');
+      if (isGsq) {
+        assert.equal(label.props['data-backend-blocked'], 'true', `${language}: ${q} must be backend-blocked on Intel`);
+        assert.equal(label.props['aria-disabled'], true);
+        assert.match(label.props.className, /\bis-blocked\b/);
+        assert.equal(radio.props.disabled, true);
+        const badge = byTestId(label, `quant-backend-blocked-badge-${q}`);
+        assert.ok(badge, `${language}: ${q} must show backend badge`);
+        if (language === 'en') assert.doesNotMatch(textOf(badge), /[\u4e00-\u9fff]/);
+      } else {
+        assert.equal(label.props['data-backend-blocked'], undefined, `${language}: ${q} must remain enabled on Intel`);
+        assert.equal(radio.props.disabled, false);
+      }
+    }
+    const note = byTestId(tree, 'quant-backend-blocked-note');
+    assert.ok(note, `${language}: backend block note must render on Intel-only GPU`);
+    const noteText = textOf(note);
+    for (const q of gsqQuants) assert.ok(noteText.includes(q), `${language}: note should name ${q}`);
+    if (language === 'zh-CN') {
+      assert.match(noteText, /NVIDIA \/ AMD/);
+    } else {
+      assert.match(noteText, /NVIDIA \/ AMD/);
+      assert.doesNotMatch(noteText, /[\u4e00-\u9fff]/);
+    }
+  }
+
+  // 4. NVIDIA, AMD, unknown/empty, and mixed GPUs do NOT block GSQ-RCO rows.
+  for (const gpus of [
+    ['NVIDIA GeForce RTX 5090, 581.15, 32607 MiB'],
+    ['AMD Radeon AI PRO R9700'],
+    [],
+    undefined,
+    ['Intel(R) UHD Graphics 770', 'NVIDIA GeForce RTX 4090'],
+  ]) {
+    const ui = makePageFixture();
+    const tree = selectQwen4(ui, {
+      language: 'en',
+      gpus,
+      runtimeVersions: [{ installDir: runtimeFixture.installDir, runtimeVersion: '0.1.76', releaseVersion: '0.2.29', shapeEngineVersions: { q4_lite: '0.1.76' } }],
+    });
+    assert.equal(byTestId(tree, 'quant-backend-blocked-note'), undefined);
+    for (const q of gsqQuants) {
+      const label = variantLabels(tree).find(n => n.props['data-quant'] === q);
+      assert.ok(label);
+      assert.equal(label.props['data-backend-blocked'], undefined);
+    }
+  }
+
+  // 5. resolveModelDownloadPrepareStatus handles backendBlocked in both languages without CJK in English.
+  const { resolveModelDownloadPrepareStatus } = makePageFixture().exports;
+  const base = {
+    desktop: true,
+    defaultsPending: false,
+    defaultsError: false,
+    defaultsSuccess: true,
+    hasRuntime: true,
+    releaseBlocked: false,
+    backendBlocked: true,
+    engineBlocked: false,
+    busy: false,
+    submitting: false,
+    settingsOpen: false,
+    contextValid: true,
+    diskPending: false,
+    diskError: false,
+    disk: readyDisk,
+  };
+  const zhBlocked = resolveModelDownloadPrepareStatus({ ...base, language: 'zh-CN' });
+  const enBlocked = resolveModelDownloadPrepareStatus({ ...base, language: 'en' });
+  assert.equal(zhBlocked.kind, 'backend-blocked');
+  assert.equal(enBlocked.kind, 'backend-blocked');
+  assert.doesNotMatch(enBlocked.message, /[\u4e00-\u9fff]/);
+});

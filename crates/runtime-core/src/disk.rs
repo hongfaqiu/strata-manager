@@ -288,7 +288,7 @@ pub(crate) fn model_spec(
             set.arena_gb,
         ));
     }
-    // Qwen4-35B-A3B (Strata 0.2.26+, upstream --family qwen4-35b-a3b): .strata tiers + Unsloth UD GGUFs.
+    // Qwen4-35B-A3B (Strata 0.2.26+, upstream --family qwen4-35b-a3b): .strata tiers + Unsloth UD GGUFs + ISTA-DASLab GSQ-RCO GGUFs (0.2.29+).
     if family == qwen4::FAMILY {
         let set = qwen4::set(quant).ok_or("模型/量化组合不被已核对的官方安装器支持")?;
         return Ok((
