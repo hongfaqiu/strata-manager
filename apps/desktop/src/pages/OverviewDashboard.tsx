@@ -81,6 +81,7 @@ export function OverviewDashboard(props: OverviewDashboardProps) {
   // sidebar and the switch menu. The name clients send to the API (config model_name) is a labeled detail.
   const servedModel = String(health.model ?? engine.model ?? '');
   const model = profile.name || servedModel;
+  const displayModel = proc?.running && !proc.owned && online && servedModel ? servedModel : model;
   let endpoint = profile.baseUrl; try { endpoint = `${normalizeBaseUrl(profile.baseUrl)}/v1`; } catch { /* keep raw */ }
 
   const vramUsed = num(metric?.gpuMemoryUsed), vramTotal = num(metric?.gpuMemoryTotal), ramUsed = num(metric?.ramUsed), ramTotal = num(metric?.ramTotal);
@@ -136,8 +137,8 @@ export function OverviewDashboard(props: OverviewDashboardProps) {
     <section className="overview-service ovw-top" aria-label={t('service')}>
       <div className="ovw-id">
         <span className={`ovw-state t-${stateTone}`}><i aria-hidden="true" />{stateWord}</span>
-        <h2 title={model}>{model}</h2>
-        <span className="ovw-sub">{servedModel && servedModel !== model && <span className="ovw-api-name" data-tooltip={t('ovApiModelHint')}>{t('ovApiModel')} <code>{servedModel}</code></span>}{servedModel && servedModel !== model && proc?.pid ? ' · ' : ''}{proc?.pid ? `PID ${proc.pid}` : ''}</span>
+        <h2 title={displayModel}>{displayModel}</h2>
+        <span className="ovw-sub">{servedModel && servedModel !== displayModel && <span className="ovw-api-name" data-tooltip={t('ovApiModelHint')}>{t('ovApiModel')} <code>{servedModel}</code></span>}{servedModel && servedModel !== displayModel && proc?.pid ? ' · ' : ''}{proc?.pid ? `PID ${proc.pid}` : ''}</span>
       </div>
       <div className="ovw-endpoint"><code>{endpoint}</code><button type="button" className="ovw-btn ovw-btn-ghost" onClick={copy}>{copied ? <Check size={14} aria-hidden="true" /> : <Copy size={14} aria-hidden="true" />}<span>{copied ? t('ovCopied') : t('ovCopyApi')}</span></button></div>
       <div className="ovw-actions" role="group" aria-label={t('quickActions')}>

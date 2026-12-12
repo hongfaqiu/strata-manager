@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { appendTelemetry, telemetryNumber, telemetryPoint, telemetrySparkline } from './serviceStatusTelemetry.ts';
+import { appendTelemetry, resolveStatusModelName, telemetryNumber, telemetryPoint, telemetrySparkline } from './serviceStatusTelemetry.ts';
 
 const metric = (state, changes = {}) => ({ state, decodeTokS: 95, prefillTokS: 200, gpuUtil: 72, ...changes });
 const point = (at, decode, gpu = 50) => ({ at, decode, prefill: null, gpu });
@@ -69,4 +69,47 @@ test('failed samples split curves and irregular sampling uses actual elapsed tim
   assert.equal(gpu.last.x, 80);
   assert.equal(gpu.last.y, 25);
   assert.equal(telemetrySparkline([point(100, null, null)], 'gpu', 100).count, 0);
+});
+
+test('external running service shows the live served model instead of a stopped profile name', () => {
+  assert.equal(
+    resolveStatusModelName({
+      profileName: 'qwen3.8-flash-next-sc117-gsq-rco-iq3_s',
+      servedModel: 'huihui-qwen4-35b-a3b-iq4xs',
+      process: { running: true, owned: false },
+      online: true,
+      stopped: false,
+    }),
+    'huihui-qwen4-35b-a3b-iq4xs',
+  );
+  assert.equal(
+    resolveStatusModelName({
+      profileName: 'qwen3.8-flash-next-sc117-gsq-rco-iq3_s',
+      metric: { ...metric('idle'), model: 'fallback-model', raw: { engine: { model: 'huihui-qwen4-35b-a3b-iq4xs' } } },
+      process: { running: true, owned: false },
+      online: true,
+      stopped: false,
+    }),
+    'huihui-qwen4-35b-a3b-iq4xs',
+  );
+  assert.equal(
+    resolveStatusModelName({
+      profileName: 'my-managed-profile',
+      servedModel: 'internal-api-name',
+      process: { running: true, owned: true },
+      online: true,
+      stopped: false,
+    }),
+    'my-managed-profile',
+  );
+  assert.equal(
+    resolveStatusModelName({
+      profileName: 'my-managed-profile',
+      servedModel: 'stale-served-name',
+      process: { running: false, owned: false },
+      online: false,
+      stopped: true,
+    }),
+    'my-managed-profile',
+  );
 });

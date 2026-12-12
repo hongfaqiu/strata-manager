@@ -247,9 +247,143 @@ mod platform {
             TCP_TABLE_OWNER_PID_LISTENER,
         },
         Networking::WinSock::{AF_INET, AF_INET6},
+        Security::{
+            GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TokenIntegrityLevel,
+            TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+        },
         System::{Diagnostics::ToolHelp::*, LibraryLoader::*, Threading::*},
         UI::Shell::CommandLineToArgvW,
     };
+    const STOP_PROCESS_ACCESS: u32 =
+        PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_SYNCHRONIZE | PROCESS_TERMINATE;
+    const JOB_PROCESS_ACCESS: u32 = STOP_PROCESS_ACCESS | PROCESS_SET_QUOTA;
+
+    unsafe fn open_stoppable(pid: u32) -> Result<(HANDLE, bool), std::io::Error> {
+        let handle = OpenProcess(JOB_PROCESS_ACCESS, 0, pid);
+        if !handle.is_null() {
+            return Ok((handle, true));
+        }
+        let quota_error = std::io::Error::last_os_error();
+        if quota_error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+            let fallback = OpenProcess(STOP_PROCESS_ACCESS, 0, pid);
+            if !fallback.is_null() {
+                return Ok((fallback, false));
+            }
+            return Err(std::io::Error::last_os_error());
+        }
+        Err(quota_error)
+    }
+
+    unsafe fn integrity_rid(process: HANDLE) -> Option<u32> {
+        struct TokenGuard(HANDLE);
+        impl Drop for TokenGuard {
+            fn drop(&mut self) {
+                unsafe {
+                    CloseHandle(self.0);
+                }
+            }
+        }
+        let mut raw_token: HANDLE = std::ptr::null_mut();
+        if OpenProcessToken(process, TOKEN_QUERY, &mut raw_token) == 0 || raw_token.is_null() {
+            return None;
+        }
+        let token = TokenGuard(raw_token);
+        let mut length = 0u32;
+        GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            std::ptr::null_mut(),
+            0,
+            &mut length,
+        );
+        if length < std::mem::size_of::<TOKEN_MANDATORY_LABEL>() as u32 || length > 4096 {
+            return None;
+        }
+        let mut words = vec![0usize; (length as usize).div_ceil(std::mem::size_of::<usize>())];
+        if GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            words.as_mut_ptr().cast(),
+            length,
+            &mut length,
+        ) == 0
+        {
+            return None;
+        }
+        let label = &*words.as_ptr().cast::<TOKEN_MANDATORY_LABEL>();
+        let sid = label.Label.Sid;
+        if sid.is_null() {
+            return None;
+        }
+        let count_ptr = GetSidSubAuthorityCount(sid);
+        if count_ptr.is_null() || *count_ptr == 0 {
+            return None;
+        }
+        let rid_ptr = GetSidSubAuthority(sid, u32::from(*count_ptr - 1));
+        if rid_ptr.is_null() {
+            return None;
+        }
+        Some(*rid_ptr)
+    }
+
+    unsafe fn process_has_higher_integrity(target: HANDLE) -> bool {
+        matches!(
+            (integrity_rid(target), integrity_rid(GetCurrentProcess())),
+            (Some(target_rid), Some(current_rid)) if target_rid > current_rid
+        )
+    }
+
+    unsafe fn stop_permission_error(target: HANDLE, error: &std::io::Error) -> String {
+        if error.raw_os_error() == Some(ERROR_ACCESS_DENIED as i32) {
+            if process_has_higher_integrity(target) {
+                return format!(
+                    "无法取得已核验实例停止权限（目标服务以更高权限运行，如管理员模式；请先手动停止该服务，或以管理员身份运行 Strata Manager 后重试）：{error}"
+                );
+            }
+            return format!(
+                "无法取得已核验实例停止权限（访问被拒绝；请先手动停止该服务，或以与该进程相同的用户权限运行 Strata Manager）：{error}"
+            );
+        }
+        format!("无法取得已核验实例停止权限：{error}")
+    }
+
+    unsafe fn snapshot_process_rows() -> Result<Vec<(u32, u32)>, String> {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err("无法完整获取实例子树，拒绝停止".into());
+        }
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of_val(&entry) as u32;
+        let mut rows = vec![];
+        let mut next = Process32FirstW(snapshot, &mut entry);
+        while next != 0 {
+            rows.push((entry.th32ProcessID, entry.th32ParentProcessID));
+            next = Process32NextW(snapshot, &mut entry);
+        }
+        CloseHandle(snapshot);
+        Ok(rows)
+    }
+
+    unsafe fn terminate_verified_handle(
+        handle: HANDLE,
+        pid: u32,
+        label: &str,
+    ) -> Result<(), String> {
+        if WaitForSingleObject(handle, 0) == WAIT_OBJECT_0 {
+            return Ok(());
+        }
+        if TerminateProcess(handle, 1) == 0 {
+            let error = std::io::Error::last_os_error();
+            // Windows returns ERROR_ACCESS_DENIED if the target entered rundown
+            // (e.g. clean exit from /unload) right before TerminateProcess ran.
+            if WaitForSingleObject(handle, 200) == WAIT_OBJECT_0 {
+                return Ok(());
+            }
+            return Err(format!("{label}（PID {pid}）：{error}"));
+        }
+        Ok(())
+    }
+
     pub struct VerifiedExternal {
         pub pid: u32,
         pub created: u64,
@@ -657,22 +791,12 @@ mod platform {
                         }
                     }
                 }
-                // No KILL_ON_JOB_CLOSE: any failed verification leaves the external instance alive.
-                let root_job = NoKillJob(CreateJobObjectW(std::ptr::null(), std::ptr::null()));
-                if root_job.0.is_null() {
-                    return Err("无法建立接管子树核验Job，未停止实例".into());
+                struct CapturedProcess {
+                    process: VerifiedExternal,
+                    in_job: bool,
                 }
-                let root_handle = OpenProcess(
-                    PROCESS_QUERY_LIMITED_INFORMATION
-                        | PROCESS_SYNCHRONIZE
-                        | PROCESS_TERMINATE
-                        | PROCESS_SET_QUOTA,
-                    0,
-                    self.pid,
-                );
-                if root_handle.is_null() {
-                    return Err("无法取得已核验实例停止权限".into());
-                }
+                let (root_handle, root_can_assign_job) = open_stoppable(self.pid)
+                    .map_err(|error| stop_permission_error(self.handle, &error))?;
                 let (created, image) = match identity(root_handle) {
                     Ok(value) => value,
                     Err(error) => {
@@ -692,33 +816,32 @@ mod platform {
                     return Err("实例PID身份已变化，未停止任何进程".into());
                 }
                 root.revalidate_with_launcher(profile, self.launcher.as_deref())?;
-                if AssignProcessToJobObject(root_job.0, root.handle) == 0 {
-                    return Err(format!(
-                        "现有实例的 Job 不允许安全接管，未停止任何进程：{}",
-                        std::io::Error::last_os_error()
-                    ));
-                }
-                let mut jobs = vec![root_job];
-                let mut tree: Vec<VerifiedExternal> = vec![];
+                let mut jobs = Vec::new();
+                let root_in_job = if root_can_assign_job {
+                    // No KILL_ON_JOB_CLOSE: any failed verification leaves the external instance alive.
+                    let root_job = NoKillJob(CreateJobObjectW(std::ptr::null(), std::ptr::null()));
+                    if root_job.0.is_null() {
+                        return Err("无法建立接管子树核验Job，未停止实例".into());
+                    }
+                    if AssignProcessToJobObject(root_job.0, root.handle) == 0 {
+                        return Err(format!(
+                            "现有实例的 Job 不允许安全接管，未停止任何进程：{}",
+                            std::io::Error::last_os_error()
+                        ));
+                    }
+                    jobs.push(root_job);
+                    true
+                } else {
+                    false
+                };
+                let mut tree: Vec<CapturedProcess> = vec![];
                 let mut parents = std::collections::HashMap::from([(self.pid, self.created)]);
                 let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                 loop {
                     if std::time::Instant::now() > deadline {
                         return Err("子树仍在变化，接管已拒绝，未停止实例".into());
                     }
-                    let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
-                    if snapshot == INVALID_HANDLE_VALUE {
-                        return Err("无法完整获取实例子树，拒绝停止".into());
-                    }
-                    let mut entry: PROCESSENTRY32W = std::mem::zeroed();
-                    entry.dwSize = std::mem::size_of_val(&entry) as u32;
-                    let mut rows = vec![];
-                    let mut next = Process32FirstW(snapshot, &mut entry);
-                    while next != 0 {
-                        rows.push((entry.th32ProcessID, entry.th32ParentProcessID));
-                        next = Process32NextW(snapshot, &mut entry);
-                    }
-                    CloseHandle(snapshot);
+                    let rows = snapshot_process_rows()?;
                     let mut added = false;
                     for &(pid, parent) in &rows {
                         if parents.contains_key(&pid) {
@@ -727,21 +850,15 @@ mod platform {
                         let Some(&parent_created) = parents.get(&parent) else {
                             continue;
                         };
-                        let handle = OpenProcess(
-                            PROCESS_QUERY_LIMITED_INFORMATION
-                                | PROCESS_SYNCHRONIZE
-                                | PROCESS_TERMINATE
-                                | PROCESS_SET_QUOTA,
-                            0,
-                            pid,
-                        );
-                        if handle.is_null() {
-                            return Err(format!(
-                                "实例子进程身份/权限不可确认，未停止任何进程（PID {pid}，父 PID {parent}，根 PID {}）：{}",
-                                self.pid,
-                                std::io::Error::last_os_error()
-                            ));
-                        }
+                        let (handle, can_assign_job) = match open_stoppable(pid) {
+                            Ok(value) => value,
+                            Err(error) => {
+                                return Err(format!(
+                                    "实例子进程身份/权限不可确认，未停止任何进程（PID {pid}，父 PID {parent}，根 PID {}）：{error}",
+                                    self.pid,
+                                ));
+                            }
+                        };
                         let (created, image) = match identity(handle) {
                             Ok(value) => value,
                             Err(error) => {
@@ -774,7 +891,7 @@ mod platform {
                                 break;
                             }
                         }
-                        if !captured {
+                        if !captured && can_assign_job {
                             // An engine may already be in its own Job, created
                             // before the server entered our capture Job. Windows
                             // cannot merge those disjoint non-empty hierarchies.
@@ -805,9 +922,13 @@ mod platform {
                                 ));
                             }
                             jobs.push(branch_job);
+                            captured = true;
                         }
                         parents.insert(pid, created);
-                        tree.push(child);
+                        tree.push(CapturedProcess {
+                            process: child,
+                            in_job: captured,
+                        });
                         added = true;
                         if tree.len() > 128 {
                             return Err("实例子树过大，拒绝接管".into());
@@ -818,8 +939,10 @@ mod platform {
                     }
                 }
                 root.revalidate_with_launcher(profile, self.launcher.as_deref())?;
-                for child in &tree {
-                    if identity(child.handle)? != (child.created, child.image.clone()) {
+                for entry in &tree {
+                    if identity(entry.process.handle)?
+                        != (entry.process.created, entry.process.image.clone())
+                    {
                         return Err("子树进程身份已变化，未停止任何进程".into());
                     }
                 }
@@ -829,6 +952,7 @@ mod platform {
                 if identity(root.handle)? != (self.created, self.image.clone()) {
                     return Err("实例身份已变化，未停止实例".into());
                 }
+                let has_uncontained = !root_in_job || tree.iter().any(|entry| !entry.in_job);
                 for job in jobs.iter().rev() {
                     if TerminateJobObject(job.0, 1) == 0 {
                         return Err(format!(
@@ -837,9 +961,103 @@ mod platform {
                         ));
                     }
                 }
-                for process in tree.iter().chain(std::iter::once(&root)) {
+                if !root_in_job {
+                    terminate_verified_handle(
+                        root.handle,
+                        self.pid,
+                        "已核验实例停止失败，未启动新的服务",
+                    )?;
+                    if WaitForSingleObject(root.handle, 5000) != WAIT_OBJECT_0 {
+                        return Err("已核验进程仍未退出；未启动新的服务".into());
+                    }
+                }
+                for entry in tree.iter().rev() {
+                    if !entry.in_job {
+                        terminate_verified_handle(
+                            entry.process.handle,
+                            entry.process.pid,
+                            "已核验子进程停止失败，未启动新的服务",
+                        )?;
+                    }
+                }
+                for process in tree
+                    .iter()
+                    .map(|entry| &entry.process)
+                    .chain(std::iter::once(&root))
+                {
                     if WaitForSingleObject(process.handle, 5000) != WAIT_OBJECT_0 {
                         return Err("已核验进程仍未退出；未启动新的服务".into());
+                    }
+                }
+                if has_uncontained {
+                    let sweep_deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    loop {
+                        if std::time::Instant::now() > sweep_deadline {
+                            return Err("已核验派生子进程仍在产生，未启动新的服务".into());
+                        }
+                        let rows = snapshot_process_rows()?;
+                        let mut found = false;
+                        for &(pid, parent) in &rows {
+                            if parents.contains_key(&pid) {
+                                continue;
+                            }
+                            let Some(&parent_created) = parents.get(&parent) else {
+                                continue;
+                            };
+                            let (handle, _) = match open_stoppable(pid) {
+                                Ok(value) => value,
+                                Err(error)
+                                    if error.raw_os_error()
+                                        == Some(ERROR_INVALID_PARAMETER as i32) =>
+                                {
+                                    continue;
+                                }
+                                Err(error) => {
+                                    return Err(format!(
+                                        "已核验派生子进程权限不可确认，未启动新的服务（PID {pid}，父 PID {parent}）：{error}"
+                                    ));
+                                }
+                            };
+                            let (created, image) = match identity(handle) {
+                                Ok(value) => value,
+                                Err(error) => {
+                                    CloseHandle(handle);
+                                    return Err(error);
+                                }
+                            };
+                            let child = VerifiedExternal {
+                                pid,
+                                created,
+                                image,
+                                command: String::new(),
+                                handle,
+                                launcher: None,
+                            };
+                            if child.created < parent_created {
+                                continue;
+                            }
+                            terminate_verified_handle(
+                                child.handle,
+                                pid,
+                                "已核验派生子进程停止失败，未启动新的服务",
+                            )?;
+                            if WaitForSingleObject(child.handle, 5000) != WAIT_OBJECT_0 {
+                                return Err("已核验派生子进程仍未退出；未启动新的服务".into());
+                            }
+                            parents.insert(pid, child.created);
+                            tree.push(CapturedProcess {
+                                process: child,
+                                in_job: false,
+                            });
+                            found = true;
+                            if tree.len() > 128 {
+                                return Err("实例子树过大，拒绝接管".into());
+                            }
+                        }
+                        if !found {
+                            break;
+                        }
                     }
                 }
                 Ok(())
@@ -1540,6 +1758,220 @@ while time.monotonic()<deadline:
             );
             assert!(unrelated.0.try_wait().unwrap().is_none());
             assert!(candidate.revalidate(&profile).is_err());
+        }
+        #[test]
+        fn stop_verified_tree_falls_back_to_verified_terminate_when_set_quota_is_denied() {
+            struct Cleanup(HANDLE);
+            impl Drop for Cleanup {
+                fn drop(&mut self) {
+                    unsafe {
+                        if WaitForSingleObject(self.0, 0) == WAIT_TIMEOUT {
+                            TerminateProcess(self.0, 1);
+                        }
+                        CloseHandle(self.0);
+                    }
+                }
+            }
+            let python = crate::output(
+                "py",
+                &["-I", "-S", "-c", "import sys;print(sys.executable)"],
+            )
+            .expect("Python launcher is required for the isolated fixture");
+            let temp = tempfile::tempdir().unwrap();
+            std::fs::create_dir(temp.path().join("serve")).unwrap();
+            let config = temp.path().join("strata.json");
+            std::fs::write(&config, b"{}").unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            std::fs::write(
+                temp.path().join("serve/server.py"),
+                r#"import ctypes,pathlib,socket,subprocess,sys,time
+adv=ctypes.WinDLL('advapi32',use_last_error=True)
+k32=ctypes.WinDLL('kernel32',use_last_error=True)
+adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes=[ctypes.c_wchar_p,ctypes.c_uint32,ctypes.POINTER(ctypes.c_void_p),ctypes.c_void_p]
+adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype=ctypes.c_int
+adv.SetKernelObjectSecurity.argtypes=[ctypes.c_void_p,ctypes.c_uint32,ctypes.c_void_p]
+adv.SetKernelObjectSecurity.restype=ctypes.c_int
+k32.GetCurrentProcess.restype=ctypes.c_void_p
+k32.LocalFree.argtypes=[ctypes.c_void_p]
+sd=ctypes.c_void_p()
+assert adv.ConvertStringSecurityDescriptorToSecurityDescriptorW('D:P(A;;0x00101001;;;WD)',1,ctypes.byref(sd),None),ctypes.get_last_error()
+def restrict(handle):
+    assert adv.SetKernelObjectSecurity(handle,4,sd),ctypes.get_last_error()
+exiting=subprocess.Popen([sys.executable,'-c',"import pathlib,time\nwhile not pathlib.Path('unload').exists(): time.sleep(0.01)"],creationflags=0x08000000)
+restrict(int(exiting._handle))
+staying=subprocess.Popen([sys.executable,'-c','import time;time.sleep(90)'],creationflags=0x08000000)
+restrict(int(staying._handle))
+pathlib.Path('exiting.pid').write_text(str(exiting.pid))
+pathlib.Path('staying.pid').write_text(str(staying.pid))
+s=socket.socket();s.bind(('127.0.0.1',int(sys.argv[sys.argv.index('--port')+1])));s.listen()
+restrict(k32.GetCurrentProcess())
+pathlib.Path('ready').write_text('ready')
+spawned=False
+deadline=time.monotonic()+90
+while time.monotonic()<deadline:
+    if not spawned and pathlib.Path('spawn_late').exists():
+        spawned=True
+        late=subprocess.Popen([sys.executable,'-c','import time;time.sleep(90)'],creationflags=0x08000000)
+        restrict(int(late._handle))
+        pathlib.Path('late.pid').write_text(str(late.pid))
+    time.sleep(0.01)
+"#,
+            )
+            .unwrap();
+            let mut command = Command::new(&python);
+            command
+                .current_dir(temp.path())
+                .args(["-u", "-m", "serve.server", "--engine", "strata", "--config"])
+                .arg(&config)
+                .args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+            crate::processes::hidden(&mut command);
+            let mut server = Fixture(command.spawn().unwrap());
+            wait_for(&temp.path().join("ready"));
+            let exiting_pid: u32 = std::fs::read_to_string(temp.path().join("exiting.pid"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let staying_pid: u32 = std::fs::read_to_string(temp.path().join("staying.pid"))
+                .unwrap()
+                .parse()
+                .unwrap();
+            let open_stop = |pid: u32| {
+                let handle = unsafe { OpenProcess(STOP_PROCESS_ACCESS, 0, pid) };
+                assert!(!handle.is_null());
+                Cleanup(handle)
+            };
+            let exiting_handle = open_stop(exiting_pid);
+            let staying_handle = open_stop(staying_pid);
+            for pid in [server.0.id(), exiting_pid, staying_pid] {
+                let denied = unsafe { OpenProcess(JOB_PROCESS_ACCESS, 0, pid) };
+                assert!(denied.is_null());
+                assert_eq!(unsafe { GetLastError() }, ERROR_ACCESS_DENIED);
+            }
+            let mut unrelated = Command::new(&python);
+            unrelated.args(["-c", "import time;time.sleep(90)"]);
+            crate::processes::hidden(&mut unrelated);
+            let mut unrelated = Fixture(unrelated.spawn().unwrap());
+            let profile = ServiceProfile {
+                id: "restricted-quota-fixture".into(),
+                name: "fixture".into(),
+                base_url: format!("http://127.0.0.1:{port}"),
+                install_dir: temp.path().to_string_lossy().into(),
+                config_path: config.to_string_lossy().into(),
+                python_path: python,
+                managed: true,
+            };
+            let candidate = detect(&profile).unwrap().unwrap();
+            assert!(candidate
+                .stop_verified_tree(&profile, || Err("fixture busy/auth refusal".into()))
+                .is_err());
+            assert!(server.0.try_wait().unwrap().is_none());
+            assert_eq!(
+                unsafe { WaitForSingleObject(exiting_handle.0, 0) },
+                WAIT_TIMEOUT
+            );
+            assert_eq!(
+                unsafe { WaitForSingleObject(staying_handle.0, 0) },
+                WAIT_TIMEOUT
+            );
+            assert!(unrelated.0.try_wait().unwrap().is_none());
+            let mut late_cleanup: Option<Cleanup> = None;
+            candidate
+                .stop_verified_tree(&profile, || {
+                    std::fs::write(temp.path().join("unload"), b"unload").unwrap();
+                    std::fs::write(temp.path().join("spawn_late"), b"late").unwrap();
+                    wait_for(&temp.path().join("late.pid"));
+                    let late_pid: u32 = std::fs::read_to_string(temp.path().join("late.pid"))
+                        .unwrap()
+                        .parse()
+                        .unwrap();
+                    late_cleanup = Some(open_stop(late_pid));
+                    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while unsafe { WaitForSingleObject(exiting_handle.0, 0) } == WAIT_TIMEOUT {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "exiting child did not exit during before_stop"
+                        );
+                        std::thread::sleep(std::time::Duration::from_millis(10));
+                    }
+                    Ok(())
+                })
+                .unwrap();
+            let late_handle = late_cleanup.as_ref().unwrap();
+            assert!(server.0.try_wait().unwrap().is_some());
+            for process in [exiting_handle.0, staying_handle.0, late_handle.0] {
+                assert_eq!(unsafe { WaitForSingleObject(process, 5000) }, WAIT_OBJECT_0);
+            }
+            assert!(!port_accepting(&profile).unwrap());
+            assert!(unrelated.0.try_wait().unwrap().is_none());
+        }
+        #[test]
+        fn stop_verified_tree_refuses_cleanly_when_terminate_access_is_also_denied() {
+            let python = crate::output(
+                "py",
+                &["-I", "-S", "-c", "import sys;print(sys.executable)"],
+            )
+            .expect("Python launcher is required for the isolated fixture");
+            let temp = tempfile::tempdir().unwrap();
+            std::fs::create_dir(temp.path().join("serve")).unwrap();
+            let config = temp.path().join("strata.json");
+            std::fs::write(&config, b"{}").unwrap();
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            drop(listener);
+            std::fs::write(
+                temp.path().join("serve/server.py"),
+                r#"import ctypes,pathlib,socket,sys,time
+adv=ctypes.WinDLL('advapi32',use_last_error=True)
+k32=ctypes.WinDLL('kernel32',use_last_error=True)
+adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.argtypes=[ctypes.c_wchar_p,ctypes.c_uint32,ctypes.POINTER(ctypes.c_void_p),ctypes.c_void_p]
+adv.ConvertStringSecurityDescriptorToSecurityDescriptorW.restype=ctypes.c_int
+adv.SetKernelObjectSecurity.argtypes=[ctypes.c_void_p,ctypes.c_uint32,ctypes.c_void_p]
+adv.SetKernelObjectSecurity.restype=ctypes.c_int
+k32.GetCurrentProcess.restype=ctypes.c_void_p
+sd=ctypes.c_void_p()
+assert adv.ConvertStringSecurityDescriptorToSecurityDescriptorW('D:P(A;;0x00101000;;;WD)',1,ctypes.byref(sd),None),ctypes.get_last_error()
+assert adv.SetKernelObjectSecurity(k32.GetCurrentProcess(),4,sd),ctypes.get_last_error()
+s=socket.socket();s.bind(('127.0.0.1',int(sys.argv[sys.argv.index('--port')+1])));s.listen()
+pathlib.Path('ready').write_text('ready')
+time.sleep(90)
+"#,
+            )
+            .unwrap();
+            let mut command = Command::new(&python);
+            command
+                .current_dir(temp.path())
+                .args(["-u", "-m", "serve.server", "--engine", "strata", "--config"])
+                .arg(&config)
+                .args(["--host", "127.0.0.1", "--port", &port.to_string()]);
+            crate::processes::hidden(&mut command);
+            let mut server = Fixture(command.spawn().unwrap());
+            wait_for(&temp.path().join("ready"));
+            let profile = ServiceProfile {
+                id: "restricted-terminate-fixture".into(),
+                name: "fixture".into(),
+                base_url: format!("http://127.0.0.1:{port}"),
+                install_dir: temp.path().to_string_lossy().into(),
+                config_path: config.to_string_lossy().into(),
+                python_path: python,
+                managed: true,
+            };
+            let candidate = detect(&profile).unwrap().unwrap();
+            let mut callback_ran = false;
+            let error = candidate
+                .stop_verified_tree(&profile, || {
+                    callback_ran = true;
+                    Ok(())
+                })
+                .unwrap_err();
+            assert!(
+                error.contains("无法取得已核验实例停止权限") && error.contains("拒绝"),
+                "unexpected error: {error}"
+            );
+            assert!(!callback_ran);
+            assert!(server.0.try_wait().unwrap().is_none());
+            assert!(port_accepting(&profile).unwrap());
         }
     }
 }

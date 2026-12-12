@@ -4,6 +4,30 @@ export interface TelemetryPoint { at: number; decode: number | null; prefill: nu
 export interface TelemetryHistory { identity: string; points: TelemetryPoint[] }
 export type TelemetrySeries = 'decode' | 'prefill' | 'gpu';
 
+export function resolveStatusModelName(input: {
+  profileName?: string;
+  servedModel?: string;
+  metric?: MetricSnapshot;
+  process?: { running?: boolean; owned?: boolean };
+  online: boolean;
+  stopped: boolean;
+  processUnverified?: boolean;
+  startup?: boolean;
+}): string | undefined {
+  const rawEngine = input.metric?.raw?.engine;
+  const engineModel = rawEngine && typeof rawEngine === 'object' && !Array.isArray(rawEngine)
+    ? (rawEngine as Record<string, unknown>).model
+    : undefined;
+  const liveModel = input.servedModel?.trim()
+    || (typeof engineModel === 'string' ? engineModel.trim() : '')
+    || input.metric?.model?.trim()
+    || '';
+  if (!input.startup && !input.processUnverified && input.online && !input.stopped && input.process?.running === true && input.process.owned !== true && liveModel) {
+    return liveModel;
+  }
+  return input.profileName?.trim() || liveModel || undefined;
+}
+
 export const telemetryNumber = (value: unknown): number | null =>
   typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null;
 

@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties
 import { createPortal } from 'react-dom';
 import { Activity, ChevronDown, LoaderCircle, RefreshCw, Settings2, Terminal, X } from 'lucide-react';
 import type { MetricSnapshot, ProcessStatus, ServiceProfile } from '@strata-manager/core';
-import { appendTelemetry, telemetryNumber, telemetryPoint, telemetrySparkline, type TelemetryHistory, type TelemetryPoint, type TelemetrySeries } from './serviceStatusTelemetry';
+import { appendTelemetry, resolveStatusModelName, telemetryNumber, telemetryPoint, telemetrySparkline, type TelemetryHistory, type TelemetryPoint, type TelemetrySeries } from './serviceStatusTelemetry';
 import './service-status-popover.css';
 
 interface Props {
@@ -11,6 +11,7 @@ interface Props {
   label: string;
   state: string;
   profile?: ServiceProfile;
+  servedModel?: string;
   process?: ProcessStatus;
   processUnverified?: boolean;
   online: boolean;
@@ -41,15 +42,16 @@ function ResourceMeter({ label, value, percent }: { label: string; value: string
   return <div className="service-status-resource"><div><span>{label}</span><strong>{value}</strong></div><div className="service-status-meter" role={bounded === undefined ? undefined : 'meter'} aria-label={bounded === undefined ? undefined : label} aria-valuemin={bounded === undefined ? undefined : 0} aria-valuemax={bounded === undefined ? undefined : 100} aria-valuenow={bounded} aria-valuetext={bounded === undefined ? undefined : value} data-tone={percent !== null && percent >= 90 ? 'warning' : undefined}><span style={{ width: `${bounded ?? 0}%` }}/></div></div>;
 }
 
-export function ServiceStatusPopover({ language, label, state, profile, process, processUnverified = false, online, loaded, metric, metricUpdatedAt = 0, metricsUnavailable = false, connecting = false, activity, startup, actions, actionsDisabled, onRefresh, onNavigate }: Props) {
+export function ServiceStatusPopover({ language, label, state, profile, servedModel, process, processUnverified = false, online, loaded, metric, metricUpdatedAt = 0, metricsUnavailable = false, connecting = false, activity, startup, actions, actionsDisabled, onRefresh, onNavigate }: Props) {
   const zh = language === 'zh-CN', text = (cn: string, en: string) => zh ? cn : en;
   const uid = useId();
   const anchor = useRef<HTMLButtonElement>(null), panel = useRef<HTMLDivElement>(null);
   const [open, setOpen] = useState(false), [refreshing, setRefreshing] = useState(false), [refreshError, setRefreshError] = useState('');
   const [position, setPosition] = useState<CSSProperties>({});
   const [history, setHistory] = useState<TelemetryHistory>({ identity: '', points: [] });
-  const identity = `${profile?.id ?? ''}|${profile?.baseUrl ?? ''}|${process?.pid ?? ''}|${process?.creationTime ?? process?.startedAt ?? ''}`;
   const stopped = !processUnverified && process?.running === false && !connecting;
+  const displayModel = resolveStatusModelName({ profileName: profile?.name, servedModel, metric, process, online, stopped, processUnverified, startup: !!startup });
+  const identity = `${profile?.id ?? ''}|${profile?.baseUrl ?? ''}|${process?.pid ?? ''}|${process?.creationTime ?? process?.startedAt ?? ''}|${displayModel ?? ''}`;
   const liveMetrics = !!profile && !processUnverified && online && !stopped && !metricsUnavailable && !!metric;
   const points = history.identity === identity ? history.points : [];
   useEffect(() => {
@@ -106,7 +108,7 @@ export function ServiceStatusPopover({ language, label, state, profile, process,
       <span className="st-pill__dot" aria-hidden="true"/><span id="pill-text" role="status" aria-live="polite">{label}</span><ChevronDown size={12} aria-hidden="true"/>
     </button>
     {open && createPortal(<div className="service-status-popover official-surface" ref={panel} id={uid} role="dialog" aria-modal="false" aria-labelledby={`${uid}-title`} tabIndex={-1} style={position} data-state={processUnverified ? 'unverified' : stopped ? 'stopped' : metricsUnavailable ? 'unavailable' : online ? metric?.state ?? state : 'disconnected'}>
-      <header><div className="service-status-heading"><span>{text('服务状态', 'Service status')}</span><strong id={`${uid}-title`} className="service-status-model">{profile?.name ?? text('选择一个模型开始', 'Choose a model to start')}</strong></div><div className="service-status-header-actions"><button type="button" className="icon-button" aria-label={text('刷新状态', 'Refresh status')} disabled={refreshing} onClick={() => void refresh()}><RefreshCw size={15} className={refreshing ? 'spin' : ''}/></button><button type="button" className="icon-button" aria-label={text('关闭快捷面板', 'Close quick panel')} onClick={() => close(true)}><X size={16}/></button></div></header>
+      <header><div className="service-status-heading"><span>{text('服务状态', 'Service status')}</span><strong id={`${uid}-title`} className="service-status-model">{displayModel ?? text('选择一个模型开始', 'Choose a model to start')}</strong></div><div className="service-status-header-actions"><button type="button" className="icon-button" aria-label={text('刷新状态', 'Refresh status')} disabled={refreshing} onClick={() => void refresh()}><RefreshCw size={15} className={refreshing ? 'spin' : ''}/></button><button type="button" className="icon-button" aria-label={text('关闭快捷面板', 'Close quick panel')} onClick={() => close(true)}><X size={16}/></button></div></header>
       <div className="service-status-summary"><span className={`service-status-chip${startup || (!processUnverified && online && !stopped) ? ' is-online' : ''}`}>{startup ? text('正在启动', 'Starting') : processUnverified ? text('服务状态待核验', 'Service state unverified') : online && !stopped ? text('API 在线', 'API online') : stopped ? text('未启动', 'Not started') : text('尚未连接', 'Disconnected')}</span><span className="service-status-model-state">{modelState}</span>{!startup && !processUnverified && process?.running && <span className="service-status-owner" data-tooltip={process.pid ? `PID ${process.pid}` : undefined}>{process.owned ? text('受管', 'Managed') : text('外部服务', 'External service')}</span>}</div>
       {profile && <small className="service-status-endpoint" data-tooltip={profile.baseUrl}>{profile.baseUrl}</small>}
       {startup && <div className="service-status-startup" role="status"><LoaderCircle className="spin" size={15}/><div><strong>{startup.label}</strong>{startupFacts && <span>{startupFacts}</span>}</div><button type="button" onClick={() => jump('tasks')}>{text('查看启动日志', 'View startup logs')}</button></div>}
