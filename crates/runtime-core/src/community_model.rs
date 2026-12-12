@@ -31,6 +31,10 @@ pub struct CommunityFile {
     pub path: String,
     pub size: u64,
     pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -64,9 +68,58 @@ pub(crate) fn setup_tag(family: &str, quant: &str) -> Option<String> {
         "swift" => "swift-",
         "coder" => "coder-",
         "unsloth" => "unsloth-",
+        "gyro" => "gyro-",
+        "qwen36" => "qwen36-",
+        "ornith" => "ornith-1.5-35b-a3b-",
+        "qwen4" => crate::disk::qwen4::TAG_PREFIX,
         _ => return None,
     };
     Some(format!("{prefix}{quant}").to_ascii_lowercase())
+}
+
+fn is_qwen4_strata_quant(family: &str, quant: &str) -> bool {
+    family == "qwen4" && matches!(quant, "Compact" | "Balanced" | "Ultra")
+}
+
+fn is_official_qwen4_strata_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "qwen4-35b-a3b-compact.strata"
+            | "qwen4-35b-a3b-balanced.strata"
+            | "qwen4-35b-a3b-ultra.strata"
+    )
+}
+
+fn local_file_name(
+    request: &CommunitySetupRequest,
+    file: &CommunityFile,
+    index: usize,
+) -> Result<String, String> {
+    if request.family == "gyro" && request.files.len() == 1 {
+        return Ok(format!("Qwen3.8-Flash-Next-{}.gguf", request.quant));
+    }
+    if is_qwen4_strata_quant(&request.family, &request.quant) {
+        let name = repo_file_name_ext(&file.path, &[".strata", ".gguf", ".json"])?;
+        if index == 0 {
+            if is_official_qwen4_strata_name(&name) {
+                return Ok(format!(
+                    "community-{}-{}.strata",
+                    request.slug,
+                    request.quant.to_ascii_lowercase()
+                ));
+            }
+            return Ok(name);
+        }
+        if index == 1 {
+            return Ok(crate::disk::qwen4::PLE_Q4.0.into());
+        }
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with(".strata") {
+            return Ok(crate::disk::qwen4::MTP_FILE.0.into());
+        }
+        return Ok("tokenizer.json".into());
+    }
+    repo_file_name(&file.path)
 }
 
 fn is_slug(slug: &str) -> bool {
@@ -95,8 +148,8 @@ fn is_hex(value: &str, len: usize) -> bool {
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
-/// A plain relative repository path: no `..`, no absolute or drive prefix, no backslash, `.gguf` file.
-fn repo_file_name(path: &str) -> Result<String, String> {
+/// A plain relative repository path: no `..`, no absolute or drive prefix, no backslash, allowed extension.
+fn repo_file_name_ext(path: &str, exts: &[&str]) -> Result<String, String> {
     if path.is_empty() || path.len() > 300 || path.contains('\\') || path.contains(':') {
         return Err(format!("社区模型文件路径无效：{path}"));
     }
@@ -111,10 +164,24 @@ fn repo_file_name(path: &str) -> Result<String, String> {
         .file_name()
         .map(|n| n.to_string_lossy().to_string())
         .ok_or_else(|| format!("社区模型文件路径无效：{path}"))?;
-    if !name.to_ascii_lowercase().ends_with(".gguf") || name.starts_with('.') {
-        return Err(format!("社区模型文件必须是 .gguf：{path}"));
+    let lower = name.to_ascii_lowercase();
+    if name.starts_with('.') || !exts.iter().any(|ext| lower.ends_with(ext)) {
+        if exts == [".gguf"] {
+            return Err(format!("社区模型文件必须是 .gguf：{path}"));
+        }
+        return Err(format!("社区模型文件扩展名不受支持：{path}"));
     }
     Ok(name)
+}
+fn repo_file_name(path: &str) -> Result<String, String> {
+    repo_file_name_ext(path, &[".gguf"])
+}
+fn validate_file_source(file: &CommunityFile, name: &str) -> Result<(), String> {
+    match (&file.repo, &file.revision) {
+        (None, None) => Ok(()),
+        (Some(repo), Some(rev)) if is_repo(repo) && is_hex(rev, 40) => Ok(()),
+        _ => Err(format!("{name} 的跨仓库来源（repo / revision）无效")),
+    }
 }
 fn shard_of(name: &str) -> Option<(String, u32, u32)> {
     let stem = name.strip_suffix(".gguf")?;
@@ -148,34 +215,193 @@ pub fn validate(request: &CommunitySetupRequest) -> Result<(), String> {
     if request.files.is_empty() || request.files.len() > MAX_FILES {
         return Err("社区模型分片数量无效".into());
     }
-    let mut stem: Option<String> = None;
-    let mut total_bytes = 0_u64;
-    for (index, file) in request.files.iter().enumerate() {
-        let name = repo_file_name(&file.path)?;
-        if !file.sha256.as_deref().is_some_and(|sha| is_hex(sha, 64)) {
-            return Err(format!("{name} 缺少 SHA-256，Manager 不下载无法校验的文件"));
+    if is_qwen4_strata_quant(&request.family, &request.quant) {
+        if !(2..=4).contains(&request.files.len()) {
+            return Err("Qwen4 .strata 社区模型需要主模型文件与 PLE-Q4 表".into());
         }
-        let (file_stem, number, total) = match shard_of(&name) {
-            Some(shard) => shard,
-            None => (name.trim_end_matches(".gguf").to_string(), 1, 1),
-        };
-        if number as usize != index + 1 || total as usize != request.files.len() {
-            return Err(format!("{name} 不是完整分片组的第 {} 个分片", index + 1));
-        }
-        if stem.get_or_insert_with(|| file_stem.clone()) != &file_stem {
-            return Err("社区模型分片不属于同一组文件".into());
-        }
-        if local_model::quant_of(&file_stem).as_deref() != Some(request.quant.as_str()) {
-            return Err(format!("{name} 的文件名不是 {} 量化", request.quant));
-        }
-        if local_model::inferred_family(&file_stem, &request.quant) != Some(request.family.as_str())
+        let name0 = repo_file_name_ext(&request.files[0].path, &[".strata"])?;
+        if !request.files[0]
+            .sha256
+            .as_deref()
+            .is_some_and(|sha| is_hex(sha, 64))
         {
-            return Err(format!("{name} 的文件名对应的不是 {} 家族", request.family));
+            return Err(format!(
+                "{name0} 缺少 SHA-256，Manager 不下载无法校验的文件"
+            ));
         }
-        total_bytes = total_bytes.saturating_add(file.size);
-    }
-    if total_bytes < MIN_TOTAL_BYTES {
-        return Err("社区模型文件大小异常".into());
+        validate_file_source(&request.files[0], &name0)?;
+        let lower0 = name0.to_ascii_lowercase();
+        let qlower = request.quant.to_ascii_lowercase();
+        if !lower0.contains("qwen4")
+            || !lower0.contains("35b-a3b")
+            || !lower0.contains(&qlower)
+            || lower0.contains("mtp")
+            || lower0.contains("vision")
+            || lower0.contains("loop")
+            || request.files[0].size < 5 * disk::GB
+        {
+            return Err(format!(
+                "{name0} 不是有效的 Qwen4 {} .strata 主模型文件",
+                request.quant
+            ));
+        }
+
+        let name1 = repo_file_name_ext(&request.files[1].path, &[".gguf"])?;
+        if !request.files[1]
+            .sha256
+            .as_deref()
+            .is_some_and(|sha| is_hex(sha, 64))
+        {
+            return Err(format!(
+                "{name1} 缺少 SHA-256，Manager 不下载无法校验的文件"
+            ));
+        }
+        validate_file_source(&request.files[1], &name1)?;
+        let lower1 = name1.to_ascii_lowercase();
+        if !lower1.contains("qwen4")
+            || !lower1.contains("ple")
+            || !lower1.contains("q4")
+            || request.files[1].size < 10 * disk::GB
+        {
+            return Err(format!("{name1} 不是有效的 Qwen4 PLE-Q4 文件"));
+        }
+
+        let (mut has_mtp, mut has_tok) = (false, false);
+        for file in &request.files[2..] {
+            let name = repo_file_name_ext(&file.path, &[".strata", ".json"])?;
+            if !file.sha256.as_deref().is_some_and(|sha| is_hex(sha, 64)) {
+                return Err(format!("{name} 缺少 SHA-256，Manager 不下载无法校验的文件"));
+            }
+            validate_file_source(file, &name)?;
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".strata") {
+                if has_mtp || !lower.contains("mtp") || file.size == 0 || file.size > 2 * disk::GB {
+                    return Err(format!("{name} 不是有效的 Qwen4 MTP 附属文件"));
+                }
+                has_mtp = true;
+            } else if has_tok
+                || lower != "tokenizer.json"
+                || file.size == 0
+                || file.size > MAX_VECTOR_BYTES
+            {
+                return Err(format!("{name} 不是有效的 Qwen4 分词器文件"));
+            } else {
+                has_tok = true;
+            }
+        }
+        if let Some(mmproj) = &request.mmproj {
+            let name = repo_file_name_ext(&mmproj.path, &[".strata"])?;
+            if !name.to_ascii_lowercase().contains("vision")
+                || mmproj.size == 0
+                || mmproj.size > 4 * disk::GB
+            {
+                return Err(format!("{name} 不是有效的 Qwen4 Vision .strata 文件"));
+            }
+            if !mmproj.sha256.as_deref().is_some_and(|sha| is_hex(sha, 64)) {
+                return Err(format!("{name} 缺少 SHA-256"));
+            }
+            validate_file_source(mmproj, &name)?;
+        }
+    } else if request.family == "qwen4" {
+        if request.files.len() != 2 {
+            return Err("Qwen4-35B-A3B 社区模型需要完整的 2 个分片（主模型 + PLE 表）".into());
+        }
+        let name0 = repo_file_name(&request.files[0].path)?;
+        if !request.files[0]
+            .sha256
+            .as_deref()
+            .is_some_and(|sha| is_hex(sha, 64))
+        {
+            return Err(format!(
+                "{name0} 缺少 SHA-256，Manager 不下载无法校验的文件"
+            ));
+        }
+        validate_file_source(&request.files[0], &name0)?;
+        let (stem0, number0, total0) =
+            shard_of(&name0).ok_or_else(|| format!("{name0} 不是完整的 2 分片第 1 个分片"))?;
+        if number0 != 1 || total0 != 2 {
+            return Err(format!("{name0} 不是完整分片组的第 1 个分片"));
+        }
+        if local_model::quant_of(&stem0).as_deref() != Some(request.quant.as_str()) {
+            return Err(format!("{name0} 的文件名不是 {} 量化", request.quant));
+        }
+        if local_model::inferred_family(&stem0, &request.quant) != Some("qwen4") {
+            return Err(format!("{name0} 的文件名对应的不是 qwen4 家族"));
+        }
+
+        let name1 = repo_file_name(&request.files[1].path)?;
+        if !request.files[1]
+            .sha256
+            .as_deref()
+            .is_some_and(|sha| is_hex(sha, 64))
+        {
+            return Err(format!(
+                "{name1} 缺少 SHA-256，Manager 不下载无法校验的文件"
+            ));
+        }
+        validate_file_source(&request.files[1], &name1)?;
+        let same_group = shard_of(&name1) == Some((stem0, 2, 2));
+        let lower1 = name1.to_ascii_lowercase();
+        let compatible_ple = lower1.starts_with("qwen4-35b-a3b-")
+            && (lower1.ends_with("-00002-of-00002.gguf") || lower1.contains("-ngram-"))
+            && request.files[1].size >= 10 * disk::GB;
+        if !same_group && !compatible_ple {
+            return Err(format!("{name1} 不是有效的 Qwen4 第 2 分片或 PLE 表"));
+        }
+        if request.files[0].size.saturating_add(request.files[1].size) < MIN_TOTAL_BYTES {
+            return Err("社区模型文件大小异常".into());
+        }
+        if let Some(mmproj) = &request.mmproj {
+            let name = repo_file_name(&mmproj.path)?;
+            if mmproj.size == 0 || mmproj.size > 4 * disk::GB {
+                return Err(format!("{name} 大小异常"));
+            }
+            if !mmproj.sha256.as_deref().is_some_and(|sha| is_hex(sha, 64)) {
+                return Err(format!("{name} 缺少 SHA-256"));
+            }
+            validate_file_source(mmproj, &name)?;
+        }
+    } else {
+        if matches!(request.family.as_str(), "qwen36" | "gyro" | "ornith")
+            && request.files.len() != 1
+        {
+            return Err(format!("{} 社区模型必须是单个 GGUF 文件", request.family));
+        }
+        let mut stem: Option<String> = None;
+        let mut total_bytes = 0_u64;
+        for (index, file) in request.files.iter().enumerate() {
+            let name = repo_file_name(&file.path)?;
+            if !file.sha256.as_deref().is_some_and(|sha| is_hex(sha, 64)) {
+                return Err(format!("{name} 缺少 SHA-256，Manager 不下载无法校验的文件"));
+            }
+            validate_file_source(file, &name)?;
+            let (file_stem, number, total) = match shard_of(&name) {
+                Some(shard) => shard,
+                None => (name.trim_end_matches(".gguf").to_string(), 1, 1),
+            };
+            if number as usize != index + 1 || total as usize != request.files.len() {
+                return Err(format!("{name} 不是完整分片组的第 {} 个分片", index + 1));
+            }
+            if stem.get_or_insert_with(|| file_stem.clone()) != &file_stem {
+                return Err("社区模型分片不属于同一组文件".into());
+            }
+            if local_model::quant_of(&file_stem).as_deref() != Some(request.quant.as_str()) {
+                return Err(format!("{name} 的文件名不是 {} 量化", request.quant));
+            }
+            if local_model::inferred_family(&file_stem, &request.quant)
+                != Some(request.family.as_str())
+            {
+                return Err(format!("{name} 的文件名对应的不是 {} 家族", request.family));
+            }
+            total_bytes = total_bytes.saturating_add(file.size);
+        }
+        if total_bytes < MIN_TOTAL_BYTES {
+            return Err("社区模型文件大小异常".into());
+        }
+        if let Some(mmproj) = &request.mmproj {
+            let name = repo_file_name(&mmproj.path)?;
+            return Err(format!("{name}：仅 Qwen4 社区模型可携带仓库视觉编码器"));
+        }
     }
     if let Some(vector) = &request.control_vector {
         let name = repo_file_name(&vector.path)?;
@@ -190,6 +416,7 @@ pub fn validate(request: &CommunitySetupRequest) -> Result<(), String> {
         if !vector.sha256.as_deref().is_some_and(|sha| is_hex(sha, 64)) {
             return Err(format!("{name} 缺少 SHA-256"));
         }
+        validate_file_source(vector, &name)?;
     }
     Ok(())
 }
@@ -208,12 +435,35 @@ pub(crate) struct Prepared {
 }
 
 /// Folders, names and the disk plan; reads only.
-/// Where setup keeps the official shard a community file may be identical to (`<data>/models/<QUANT>/...`).
+/// Where setup keeps the official shard a community file may be identical to (`<data>/models/<QUANT>/...` or Qwen4 PLE).
 fn official_counterpart(
     data: &Path,
     request: &CommunitySetupRequest,
-    name: &str,
+    _name: &str,
+    size: u64,
 ) -> Option<PathBuf> {
+    if request.family == "qwen4" {
+        let ple_q5_1: (&str, u64) = (
+            "Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf",
+            15_360_344_256,
+        );
+        let qwen4_dir = data
+            .join("models")
+            .join(crate::disk::qwen4::UPSTREAM_FAMILY);
+        return [
+            crate::disk::qwen4::GGUF_SHARD2,
+            ple_q5_1,
+            crate::disk::qwen4::GGUF_SHARD2_Q8_0,
+            crate::disk::qwen4::PLE_Q4,
+            crate::disk::qwen4::MTP_FILE,
+            crate::disk::qwen4::VISION_FILE,
+            crate::disk::qwen4::GGUF_MMPROJ,
+        ]
+        .into_iter()
+        .find(|(_, official_size)| *official_size == size)
+        .map(|(official_name, _)| qwen4_dir.join(official_name));
+    }
+    let name = _name;
     if request.family != "qwen" {
         return None;
     }
@@ -224,6 +474,19 @@ fn official_counterpart(
     }
     let official = format!("Qwen3.8-Flash-Next-GSQ-RCO-{}{suffix}", request.quant);
     Some(data.join("models").join(&request.quant).join(official))
+}
+
+fn qwen4_extra_bytes(quant: &str) -> u64 {
+    if let Some(set) = crate::disk::qwen4::set(quant) {
+        return set.extra_bytes();
+    }
+    let gb = match quant {
+        "UD-Q5_K_XL" => 30,
+        "UD-Q6_K_XL" => 33,
+        "UD-Q8_K_XL" => 45,
+        _ => 25,
+    };
+    gb * disk::GB
 }
 
 pub(crate) fn prepare(
@@ -248,18 +511,32 @@ pub(crate) fn prepare(
     let pack_directory = community.join("packs").join(&tag);
     let mut download_bytes = 0_u64;
     let mut reusable = 0_u64;
-    let mut files: Vec<&CommunityFile> = request.files.iter().collect();
-    files.extend(request.control_vector.iter());
-    for file in files {
-        let name = repo_file_name(&file.path)?;
+    let mut files: Vec<(String, &CommunityFile)> = Vec::new();
+    for (index, file) in request.files.iter().enumerate() {
+        files.push((local_file_name(request, file, index)?, file));
+    }
+    if request.family == "qwen4" {
+        if let Some(mmproj) = &request.mmproj {
+            let local_mmproj = if is_qwen4_strata_quant(&request.family, &request.quant) {
+                crate::disk::qwen4::VISION_FILE.0.to_owned()
+            } else {
+                repo_file_name(&mmproj.path)?
+            };
+            files.push((local_mmproj, mmproj));
+        }
+    }
+    if let Some(vector) = &request.control_vector {
+        files.push((repo_file_name(&vector.path)?, vector));
+    }
+    for (name, file) in files {
         let have = disk::file_len(&gguf_directory.join(&name))?;
         if have == file.size {
             reusable += have;
             continue;
         }
-        // An official ISTA-DASLab shard of the same name pattern and size already downloaded in the data folder:
+        // An official shard of the same size already downloaded in the data folder:
         // the fetch step hard-links it after checking its SHA-256 (see HELPER reuse_official), so no download.
-        if let Some(official) = official_counterpart(&data, request, &name) {
+        if let Some(official) = official_counterpart(&data, request, &name, file.size) {
             if disk::file_len(&official)? == file.size {
                 reusable += file.size;
                 continue;
@@ -269,17 +546,20 @@ pub(crate) fn prepare(
         reusable += partial.min(file.size);
         download_bytes += file.size.saturating_sub(partial.min(file.size));
     }
-    let pack_bytes = if request.family == "qwen" && request.quant == "Q2_0" {
-        40 * disk::GB // the AVX-512 conversion may write a 40 GB pack (disk.rs)
-    } else {
-        2 * disk::GB
+    let (pack_bytes, mtp_bytes) = match request.family.as_str() {
+        "qwen4" => (qwen4_extra_bytes(&request.quant), 0),
+        "qwen36" | "ornith" => (0, 0),
+        "qwen" if request.quant == "Q2_0" => (40 * disk::GB, 8 * disk::GB),
+        _ => (2 * disk::GB, 8 * disk::GB),
     };
-    let requirements = [
-        (gguf_directory.clone(), download_bytes),
-        (pack_directory.clone(), pack_bytes),
-        (data.join("mtp"), 8 * disk::GB),
-        (root.to_owned(), 2 * disk::GB),
-    ];
+    let mut requirements = vec![(gguf_directory.clone(), download_bytes)];
+    if pack_bytes > 0 {
+        requirements.push((pack_directory.clone(), pack_bytes));
+    }
+    if mtp_bytes > 0 {
+        requirements.push((data.join("mtp"), mtp_bytes));
+    }
+    requirements.push((root.to_owned(), 2 * disk::GB));
     let mut plan = disk::Plan {
         report: crate::types::SetupDiskPreflight {
             status: "ready".into(),
@@ -372,44 +652,62 @@ def file_sha256(path):
     return h.hexdigest()
 
 def reuse_official(dst, size, sha, community):
-    """A community file that is byte-for-byte one of ISTA-DASLab's official shards (same size and SHA-256 as setup's
-    pinned ISTA_FILES) is taken from an official download already on this PC instead of downloading it again: a hard
-    link (no extra disk; setup never rewrites a verified shard in place), else a local copy. The official file is only
-    read; a candidate is used only when its own SHA-256 (setup's .done mark or a fresh hash) matches."""
-    names = [n for n, v in getattr(setup, "ISTA_FILES", {}).items() if tuple(v) == (size, sha)]
-    if not names:
+    """A community file that is byte-for-byte one of official shards (ISTA_FILES or qwen4_family.GGUF_PLE_SHARDS)
+    is taken from an official download already on this PC instead of downloading it again: a hard link (no extra disk),
+    else a local copy. The official file is only read; a candidate is used only when its own SHA-256 matches."""
+    rel_paths = []
+    for n, v in getattr(setup, "ISTA_FILES", {}).items():
+        if tuple(v) == (size, sha):
+            quant = n.split("-0000", 1)[0].rsplit("-", 1)[-1]     # ...-GSQ-RCO-<QUANT>-00001-of-00002.gguf
+            rel_paths.extend([("models", quant, n), ("models", quant.lower(), n), ("models", n)])
+    try:
+        from strata_control import qwen4_family
+        for ple_name, ple_size, ple_sha, *_ in getattr(qwen4_family, "GGUF_PLE_SHARDS", {}).values():
+            if (ple_size, ple_sha) == (size, sha):
+                rel_paths.append(("models", qwen4_family.FAMILY, ple_name))
+        for q4_name, q4_val in getattr(qwen4_family, "FILES", {}).items():
+            if tuple(q4_val[:2]) == (size, sha):
+                rel_paths.append(("models", qwen4_family.FAMILY, q4_name))
+        for q4_val in getattr(qwen4_family, "GGUF_FILES", {}).values():
+            if len(q4_val) >= 3 and (q4_val[1], q4_val[2]) == (size, sha):
+                rel_paths.append(("models", qwen4_family.FAMILY, q4_val[0]))
+        for tok_name, tok_val in getattr(qwen4_family, "TOKENIZER_FILES", {}).items():
+            if tuple(tok_val[:2]) == (size, sha):
+                rel_paths.extend([("models", qwen4_family.FAMILY, "tokenizer", tok_name), ("models", qwen4_family.FAMILY, tok_name)])
+    except Exception:
+        pass
+    if not rel_paths:
         return False
     for base in official_roots():
-        for name in names:
-            quant = name.split("-0000", 1)[0].rsplit("-", 1)[-1]     # ...-GSQ-RCO-<QUANT>-00001-of-00002.gguf
-            for cand in (base / "models" / quant / name, base / "models" / quant.lower() / name, base / "models" / name):
+        for rel in rel_paths:
+            cand = base.joinpath(*rel)
+            try:
+                if community in cand.resolve().parents or not cand.is_file() or cand.stat().st_size != size:
+                    continue
+                mark = cand.with_name(cand.name + ".done")
+                marked = mark.exists() and f"sha256 {sha}" in mark.read_text(encoding="utf-8", errors="replace")
+                if not marked and file_sha256(cand) != sha:
+                    print(f"  {cand} differs from the published file; not reused", flush=True)
+                    continue
+                tmp = dst.with_name(dst.name + ".reuse")
+                if tmp.exists():
+                    tmp.unlink()
                 try:
-                    if community in cand.resolve().parents or not cand.is_file() or cand.stat().st_size != size:
-                        continue
-                    mark = cand.with_name(cand.name + ".done")
-                    marked = mark.exists() and f"sha256 {sha}" in mark.read_text(encoding="utf-8", errors="replace")
-                    if not marked and file_sha256(cand) != sha:
-                        print(f"  {cand} differs from the published file; not reused", flush=True)
-                        continue
-                    tmp = dst.with_name(dst.name + ".reuse")
-                    if tmp.exists():
+                    os.link(cand, tmp)
+                    how = "hard link"
+                except OSError:
+                    shutil.copyfile(cand, tmp)
+                    how = "copy"
+                    if file_sha256(tmp) != sha:
                         tmp.unlink()
-                    try:
-                        os.link(cand, tmp)
-                        how = "hard link"
-                    except OSError:
-                        shutil.copyfile(cand, tmp)
-                        how = "copy"
-                        if file_sha256(tmp) != sha:
-                            tmp.unlink()
-                            print(f"  the copy of {cand} did not verify; downloading instead", flush=True)
-                            return False
-                    tmp.replace(dst)
-                    dst.with_name(dst.name + ".done").write_text(f"sha256 {sha}\nreused {how} {cand}\n", encoding="utf-8")
-                    print(f"  {dst.name}: reused the official file {cand} ({how}, SHA-256 matches)", flush=True)
-                    return True
-                except OSError as e:
-                    print(f"  could not reuse {cand}: {e}", flush=True)
+                        print(f"  the copy of {cand} did not verify; downloading instead", flush=True)
+                        return False
+                tmp.replace(dst)
+                dst.with_name(dst.name + ".done").write_text(f"sha256 {sha}\nreused {how} {cand}\n", encoding="utf-8")
+                print(f"  {dst.name}: reused the official file {cand} ({how}, SHA-256 matches)", flush=True)
+                return True
+            except OSError as e:
+                print(f"  could not reuse {cand}: {e}", flush=True)
     return False
 
 if cmd == "fetch":
@@ -417,15 +715,20 @@ if cmd == "fetch":
     dest.mkdir(parents=True, exist_ok=True)
     community = dest.resolve().parent.parent
     for item in items:
-        remote, size, sha = item.rsplit("|", 2); size = int(size)
-        dst = dest / remote.rsplit("/", 1)[-1]
+        parts = item.split("|")
+        remote, size, sha = parts[0], parts[1], parts[2]
+        local_name = parts[3] if len(parts) >= 4 and parts[3] else remote.rsplit("/", 1)[-1]
+        item_repo = parts[4] if len(parts) >= 5 and parts[4] else repo
+        item_rev = parts[5] if len(parts) >= 6 and parts[5] else rev
+        size = int(size)
+        dst = dest / local_name
         mark = dst.with_name(dst.name + ".done")
         if dst.exists() and dst.stat().st_size == size and mark.exists() and f"sha256 {sha}" in mark.read_text(encoding="utf-8", errors="replace"):
             print(f"{dst.name} already downloaded and verified", flush=True)
             continue
         if reuse_official(dst, size, sha, community):
             continue
-        setup.download(f"{setup.hf_endpoint()}/{repo}/resolve/{rev}/{remote}", dst, f"{repo.split('/')[-1]}: {dst.name}")
+        setup.download(f"{setup.hf_endpoint()}/{item_repo}/resolve/{item_rev}/{remote}", dst, f"{item_repo.split('/')[-1]}: {dst.name}")
         if dst.stat().st_size != size:
             setup.fail(f"{dst.name} is {dst.stat().st_size:,} bytes, not {size:,}", "delete it and its .done mark, then download again")
         setup.verify_sha256(dst, size, sha)
@@ -545,22 +848,67 @@ pub(crate) fn steps(
         cwd: root.clone(),
         env: env.clone(),
     };
-    let item = |file: &CommunityFile| {
+    let item = |file: &CommunityFile, local_name: &str| {
         format!(
-            "{}|{}|{}",
+            "{}|{}|{}|{}|{}|{}",
             file.path,
             file.size,
-            file.sha256.clone().unwrap_or_default()
+            file.sha256.clone().unwrap_or_default(),
+            local_name,
+            file.repo.as_deref().unwrap_or(""),
+            file.revision.as_deref().unwrap_or(""),
         )
     };
+    let is_strata = is_qwen4_strata_quant(&request.family, &request.quant);
     let mut fetch = vec![
         "fetch".into(),
         prepared.gguf_directory.to_string_lossy().into(),
         request.repo.clone(),
         request.revision.clone(),
     ];
-    fetch.extend(request.files.iter().map(item));
-    fetch.extend(request.control_vector.iter().map(item));
+    let mut local_shards = Vec::with_capacity(request.files.len());
+    for (index, file) in request.files.iter().enumerate() {
+        let local_name = local_file_name(request, file, index).unwrap_or_else(|_| {
+            file.path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&file.path)
+                .to_owned()
+        });
+        fetch.push(item(file, &local_name));
+        local_shards.push(local_name);
+    }
+    let qwen4_mmproj_local = if request.family == "qwen4" {
+        request.mmproj.as_ref().map(|mmproj| {
+            let local_name = if is_strata {
+                crate::disk::qwen4::VISION_FILE.0.to_owned()
+            } else {
+                repo_file_name(&mmproj.path).unwrap_or_else(|_| {
+                    mmproj
+                        .path
+                        .rsplit('/')
+                        .next()
+                        .unwrap_or(&mmproj.path)
+                        .to_owned()
+                })
+            };
+            fetch.push(item(mmproj, &local_name));
+            local_name
+        })
+    } else {
+        None
+    };
+    if let Some(vector) = &request.control_vector {
+        let local_name = repo_file_name(&vector.path).unwrap_or_else(|_| {
+            vector
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&vector.path)
+                .to_owned()
+        });
+        fetch.push(item(vector, &local_name));
+    }
     let mut setup = vec![
         "-u".into(),
         "setup.py".into(),
@@ -569,7 +917,7 @@ pub(crate) fn steps(
         "--no-start".into(),
         "--no-browser".into(),
         "--family".into(),
-        request.family.clone(),
+        local_model::setup_cli_family(&request.family).into(),
         "--model".into(),
         request.quant.clone(),
         "--context".into(),
@@ -582,10 +930,52 @@ pub(crate) fn steps(
         prepared.data_directory.to_string_lossy().into(),
     ];
     setup.extend(setup_args);
-    setup.extend([
-        "--gguf-dir".into(),
-        prepared.gguf_directory.to_string_lossy().into(),
-    ]);
+    if is_strata {
+        let primary_strata = local_shards
+            .first()
+            .map(|name| prepared.gguf_directory.join(name))
+            .unwrap_or_else(|| prepared.gguf_directory.clone());
+        setup.extend([
+            "--ple".into(),
+            "q4".into(),
+            "--gguf-dir".into(),
+            primary_strata.to_string_lossy().into(),
+        ]);
+    } else {
+        setup.extend([
+            "--gguf-dir".into(),
+            prepared.gguf_directory.to_string_lossy().into(),
+        ]);
+        if request.family == "qwen4" {
+            if let Some(shard1) = local_shards.first() {
+                setup.extend([
+                    "--gguf-file".into(),
+                    format!(
+                        "shard1={}",
+                        prepared.gguf_directory.join(shard1).to_string_lossy()
+                    ),
+                ]);
+            }
+            if let Some(shard2) = local_shards.get(1) {
+                setup.extend([
+                    "--gguf-file".into(),
+                    format!(
+                        "shard2={}",
+                        prepared.gguf_directory.join(shard2).to_string_lossy()
+                    ),
+                ]);
+            }
+            if let Some(mmproj_name) = qwen4_mmproj_local {
+                setup.extend([
+                    "--gguf-file".into(),
+                    format!(
+                        "mmproj={}",
+                        prepared.gguf_directory.join(mmproj_name).to_string_lossy()
+                    ),
+                ]);
+            }
+        }
+    }
     if let Some(vector) = &request.control_vector {
         let name = vector.path.rsplit('/').next().unwrap_or(&vector.path);
         setup.extend([
@@ -632,6 +1022,7 @@ mod tests {
                     path: format!("{quant}/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-{quant}-0000{i}-of-00002.gguf"),
                     size: 30_000_000_000,
                     sha256: Some(SHA.into()),
+                    ..Default::default()
                 })
                 .collect(),
             mmproj: None,
@@ -697,6 +1088,7 @@ mod tests {
             path: "Huihui-Qwen3.8-Flash-Next-refusal-direction-r.gguf".into(),
             size: 483_520,
             sha256: Some("59f9ae8b4372107ae79044278a4406bdfe8f8861fe599aa5848515f0d072be38".into()),
+            ..Default::default()
         });
         validate(&r).unwrap();
         r.control_vector.as_mut().unwrap().size = MAX_VECTOR_BYTES + 1;
@@ -733,12 +1125,13 @@ mod tests {
             official_counterpart(
                 &data,
                 &request,
-                "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf"
+                "Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00002-of-00002.gguf",
+                30_000_000_000
             ),
             Some(data.join("models/IQ3_S/Qwen3.8-Flash-Next-GSQ-RCO-IQ3_S-00002-of-00002.gguf"))
         );
         assert_eq!(
-            official_counterpart(&data, &request, "Huihui-refusal-direction-r.gguf"),
+            official_counterpart(&data, &request, "Huihui-refusal-direction-r.gguf", 483_520),
             None
         );
         let steps = steps(
@@ -968,5 +1361,300 @@ mod tests {
             fs::read(official.join(name)).unwrap(),
             b"OFFICIAL SHARD BYTES"
         );
+    }
+
+    #[test]
+    fn qwen4_qwen36_and_gyro_requests_validate_and_map_cli_flags() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("runtime");
+        fs::create_dir_all(&root).unwrap();
+        let data = temp.path().join("data");
+        let settings = disk::Settings {
+            data_dir: Some(data.clone()),
+            ..disk::Settings::default()
+        };
+
+        let qwen4_req = CommunitySetupRequest {
+            slug: "sc117-qwen4-abliterated".into(),
+            repo: "SC117/Qwen4-35B-A3B-abliterated-UD-GGUF".into(),
+            revision: "a".repeat(40),
+            family: "qwen4".into(),
+            quant: "UD-Q4_K_XL".into(),
+            files: (1..=2)
+                .map(|i| CommunityFile {
+                    path: format!(
+                        "UD-Q4_K_XL/Qwen4-35B-A3B-abliterated-UD-Q4_K_XL-0000{i}-of-00002.gguf"
+                    ),
+                    size: if i == 1 {
+                        24_000_000_000
+                    } else {
+                        11_520_258_240
+                    },
+                    sha256: Some(SHA.into()),
+                    ..Default::default()
+                })
+                .collect(),
+            mmproj: Some(CommunityFile {
+                path: "mmproj-Qwen4-35B-A3B-BF16.gguf".into(),
+                size: 902_822_144,
+                sha256: Some(SHA.into()),
+                ..Default::default()
+            }),
+            control_vector: None,
+        };
+        validate(&qwen4_req).unwrap();
+        let prepared = prepare(&root, &qwen4_req, &settings).unwrap();
+        assert_eq!(
+            prepared.setup_config,
+            "strata-qwen4-35b-a3b-ud-q4_k_xl.json"
+        );
+        let s = steps(
+            &prepared,
+            &qwen4_req,
+            "python",
+            BTreeMap::new(),
+            131072,
+            true,
+            8080,
+            vec![],
+        );
+        let setup = &s[2].args;
+        assert!(setup
+            .windows(2)
+            .any(|w| w[0] == "--family" && w[1] == "qwen4-35b-a3b"));
+        assert!(setup
+            .windows(2)
+            .any(|w| w[0] == "--gguf-file" && w[1].starts_with("shard1=")));
+        assert!(setup
+            .windows(2)
+            .any(|w| w[0] == "--gguf-file" && w[1].starts_with("shard2=")));
+        assert!(setup
+            .windows(2)
+            .any(|w| w[0] == "--gguf-file" && w[1].starts_with("mmproj=")));
+
+        let mut bad_q4 = qwen4_req.clone();
+        bad_q4.files.pop();
+        assert!(validate(&bad_q4).is_err(), "qwen4 needs 2 shards");
+
+        let gyro_req = CommunitySetupRequest {
+            slug: "agentionai-gyro-huihui".into(),
+            repo: "agentionai/Qwen3.8-Flash-Next-Gyro-abliterated-Huihui-GGUF".into(),
+            revision: "b".repeat(40),
+            family: "gyro".into(),
+            quant: "TQ2_0".into(),
+            files: vec![CommunityFile {
+                path: "Qwen3.8-Flash-Next-Gyro-M-abliterated-TQ2_0.gguf".into(),
+                size: 92_000_000_000,
+                sha256: Some(SHA.into()),
+                ..Default::default()
+            }],
+            mmproj: None,
+            control_vector: None,
+        };
+        validate(&gyro_req).unwrap();
+        let gp = prepare(&root, &gyro_req, &settings).unwrap();
+        let gs = steps(
+            &gp,
+            &gyro_req,
+            "python",
+            BTreeMap::new(),
+            32768,
+            false,
+            8080,
+            vec![],
+        );
+        assert!(gs[0]
+            .args
+            .iter()
+            .any(|a| a.contains("|Qwen3.8-Flash-Next-TQ2_0.gguf|")));
+
+        let q36_req = CommunitySetupRequest {
+            slug: "someone-qwen36-abliterated".into(),
+            repo: "someone/Qwen3.6-35B-A3B-abliterated-GGUF".into(),
+            revision: "c".repeat(40),
+            family: "qwen36".into(),
+            quant: "UD-Q4_K_XL".into(),
+            files: vec![CommunityFile {
+                path: "Qwen3.6-35B-A3B-abliterated-UD-Q4_K_XL.gguf".into(),
+                size: 22_000_000_000,
+                sha256: Some(SHA.into()),
+                ..Default::default()
+            }],
+            mmproj: None,
+            control_vector: None,
+        };
+        validate(&q36_req).unwrap();
+        let qp = prepare(&root, &q36_req, &settings).unwrap();
+        assert_eq!(qp.setup_config, "strata-qwen36-ud-q4_k_xl.json");
+
+        // Qwen4 .strata community build (Compact): --ple q4, .strata file path in --gguf-dir, bare official filename renamed
+        let q4_strata_req = CommunitySetupRequest {
+            slug: "sc117-abliterated-strata-qwen4".into(),
+            repo: "SC117/Qwen4-35B-A3B-abliterated-Strata".into(),
+            revision: "d".repeat(40),
+            family: "qwen4".into(),
+            quant: "Compact".into(),
+            files: vec![
+                CommunityFile {
+                    path: "Qwen4-35B-A3B-Compact.strata".into(),
+                    size: 11_489_329_152,
+                    sha256: Some(SHA.into()),
+                    ..Default::default()
+                },
+                CommunityFile {
+                    path: "Qwen4-35B-A3B-PLE-Q4.gguf".into(),
+                    size: 11_520_226_288,
+                    sha256: Some(SHA.into()),
+                    ..Default::default()
+                },
+                CommunityFile {
+                    path: "Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata".into(),
+                    size: 375_226_368,
+                    sha256: Some(SHA.into()),
+                    ..Default::default()
+                },
+                CommunityFile {
+                    path: "tokenizer/tokenizer.json".into(),
+                    size: 13_305_274,
+                    sha256: Some(SHA.into()),
+                    repo: Some("Qwen/Qwen4-35B-A3B".into()),
+                    revision: Some("e".repeat(40)),
+                },
+            ],
+            mmproj: Some(CommunityFile {
+                path: "Qwen4-35B-A3B-Vision.strata".into(),
+                size: 893_190_144,
+                sha256: Some(SHA.into()),
+                ..Default::default()
+            }),
+            control_vector: None,
+        };
+        validate(&q4_strata_req).unwrap();
+        let sp = prepare(&root, &q4_strata_req, &settings).unwrap();
+        assert_eq!(sp.setup_config, "strata-qwen4-35b-a3b-compact.json");
+        let ss = steps(
+            &sp,
+            &q4_strata_req,
+            "python",
+            BTreeMap::new(),
+            32768,
+            true,
+            8080,
+            vec![],
+        );
+        assert!(ss[0]
+            .args
+            .iter()
+            .any(|a| a.contains("|community-sc117-abliterated-strata-qwen4-compact.strata|")));
+        assert!(ss[0]
+            .args
+            .iter()
+            .any(|a| a.contains("|Qwen4-35B-A3B-PLE-Q4.gguf|")));
+        assert!(ss[0]
+            .args
+            .iter()
+            .any(|a| a.contains("|Qwen4-35B-A3B-MTP.strata|")));
+        assert!(ss[0]
+            .args
+            .iter()
+            .any(|a| a.contains("|tokenizer.json|Qwen/Qwen4-35B-A3B|")));
+        assert!(ss[0]
+            .args
+            .iter()
+            .any(|a| a.contains("|Qwen4-35B-A3B-Vision.strata|")));
+        assert!(ss[2]
+            .args
+            .windows(2)
+            .any(|w| w[0] == "--ple" && w[1] == "q4"));
+        assert!(ss[2].args.windows(2).any(|w| w[0] == "--gguf-dir"
+            && w[1].ends_with("community-sc117-abliterated-strata-qwen4-compact.strata")));
+        assert!(!ss[2].args.iter().any(|a| a == "--gguf-file"));
+
+        // Qwen4 GSQ-RCO shard 1 + cross-repo official Q8_0 PLE shard 2
+        let gsq_cross_req = CommunitySetupRequest {
+            slug: "sc117-gsq-qwen4".into(),
+            repo: "SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF".into(),
+            revision: "f".repeat(40),
+            family: "qwen4".into(),
+            quant: "GSQ-RCO-IQ2_S".into(),
+            files: vec![
+                CommunityFile {
+                    path: "Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf".into(),
+                    size: 13_386_391_840,
+                    sha256: Some(SHA.into()),
+                    ..Default::default()
+                },
+                CommunityFile {
+                    path: "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf".into(),
+                    size: 21_760_487_616,
+                    sha256: Some(
+                        "537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e".into(),
+                    ),
+                    repo: Some("unsloth/Qwen4-35B-A3B-GGUF".into()),
+                    revision: Some("85a51187d937d87d799be9a10fa30732ee31432c".into()),
+                },
+            ],
+            mmproj: None,
+            control_vector: None,
+        };
+        validate(&gsq_cross_req).unwrap();
+        let gp_cross = prepare(&root, &gsq_cross_req, &settings).unwrap();
+        let gs_cross = steps(
+            &gp_cross,
+            &gsq_cross_req,
+            "python",
+            BTreeMap::new(),
+            32768,
+            false,
+            8080,
+            vec![],
+        );
+        assert!(gs_cross[0]
+            .args
+            .iter()
+            .any(|a| a
+                .contains("|unsloth/Qwen4-35B-A3B-GGUF|85a51187d937d87d799be9a10fa30732ee31432c")));
+        assert!(gs_cross[2]
+            .args
+            .windows(2)
+            .any(|w| w[0] == "--gguf-file" && w[1].starts_with("shard1=")));
+        assert!(gs_cross[2]
+            .args
+            .windows(2)
+            .any(|w| w[0] == "--gguf-file" && w[1].starts_with("shard2=")));
+
+        // Ornith-1.5-35B-A3B single-file community build
+        let ornith_req = CommunitySetupRequest {
+            slug: "ornith-ai-ornith".into(),
+            repo: "ornith-ai/Ornith-1.5-35B-A3B-GGUF".into(),
+            revision: "1".repeat(40),
+            family: "ornith".into(),
+            quant: "Q4_K_M".into(),
+            files: vec![CommunityFile {
+                path: "Ornith-1.5-35B-Q4_K_M.gguf".into(),
+                size: 21_713_463_040,
+                sha256: Some(SHA.into()),
+                ..Default::default()
+            }],
+            mmproj: None,
+            control_vector: None,
+        };
+        validate(&ornith_req).unwrap();
+        let op = prepare(&root, &ornith_req, &settings).unwrap();
+        assert_eq!(op.setup_config, "strata-ornith-1.5-35b-a3b-q4_k_m.json");
+        let os = steps(
+            &op,
+            &ornith_req,
+            "python",
+            BTreeMap::new(),
+            32768,
+            false,
+            8080,
+            vec![],
+        );
+        assert!(os[2]
+            .args
+            .windows(2)
+            .any(|w| w[0] == "--family" && w[1] == "ornith"));
     }
 }

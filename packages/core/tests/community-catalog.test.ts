@@ -3,6 +3,7 @@ import {
   BUILTIN_COMMUNITY_MODELS, MAC_SETUP_QUANTS, SUPPORTED_QUANTS, communityAvailability, communityFromTree, communityModelName,
   communityDiskEstimate, communityQuantAvailability, communitySetupRequest, inferFamily, platformQuants, isKnownRepo, mergeCommunityModels, officialFamilyBlock, quantOfStem, setupSupports,
 } from '../src/community-catalog';
+import { snapshotCommunityDownloadRequest } from '../src/model-download';
 import type { HfTreeEntry } from '../src/community-catalog';
 
 const sha = (n: number) => n.toString(16).padStart(64, '0');
@@ -148,5 +149,137 @@ describe('Unsloth Dynamic v3.1 quant names', () => {
     expect(quantOfStem('Qwen3.8-Flash-Next-UD-IQ1_M')).toBe('UD-IQ1_M');
     expect(setupSupports('unsloth', 'UD-IQ1_M')).toBe(true);
     expect(setupSupports('unsloth', 'UD-IQ4_XS-v31')).toBe(true);
+  });
+});
+
+describe('Qwen4, Qwen3.6 and Gyro community discovery + setup', () => {
+  const shard = (dir: string, stem: string, i: number, n: number, size: number, oid = sha(i + n * 10)): HfTreeEntry =>
+    ({ path: dir ? `${dir}/${stem}-0000${i}-of-0000${n}.gguf` : `${stem}-0000${i}-of-0000${n}.gguf`, size, lfs: { oid, size } });
+
+  it('discovers 2-shard Qwen4 UD and GSQ-RCO models, preserves mmproj, and ignores LoRA / single-file / pruned / MTP artifacts', () => {
+    expect(quantOfStem('Qwen4-35B-A3B-GSQ-RCO-abliterated-IQ3_S')).toBe('GSQ-RCO-IQ3_S');
+    expect(inferFamily('Qwen4-35B-A3B-abliterated-UD-Q4_K_XL', 'UD-Q4_K_XL')).toBe('qwen4');
+    expect(inferFamily('Qwen4-35B-A3B-GSQ-RCO-abliterated-IQ3_S', 'GSQ-RCO-IQ3_S')).toBe('qwen4');
+    expect(inferFamily('Qwen4-Next-80B-A3B-UD-Q4_K_XL', 'UD-Q4_K_XL')).toBeUndefined();
+
+    const pleOid = '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4';
+    const tree: HfTreeEntry[] = [
+      { path: 'Qwen4-35B-A3B-abliterated-P3-LoRA-r2-F16.gguf', size: 70_000_000, lfs: { oid: sha(1), size: 70_000_000 } },
+      { path: 'Qwen4-35B-A3B-Uncensored-Q4_K_M.gguf', size: 36 * GB, lfs: { oid: sha(2), size: 36 * GB } },
+      { path: 'mtp-Qwen4-35B-A3B-BF16.gguf', size: 3.7 * GB, lfs: { oid: sha(3), size: 3.7 * GB } },
+      { path: 'Qwen4-35B-A3B-abliterated-UD-Q4_K_XL.gguf', size: 36 * GB, lfs: { oid: sha(4), size: 36 * GB } }, // single file ignored for qwen4
+      shard('UD-Q4_K_XL', 'Qwen4-35B-A3B-abliterated-UD-Q4_K_XL', 1, 2, 24.7 * GB, sha(5)),
+      shard('UD-Q4_K_XL', 'Qwen4-35B-A3B-abliterated-UD-Q4_K_XL', 2, 2, 11_520_258_240, pleOid),
+      shard('', 'Qwen4-35B-A3B-GSQ-RCO-abliterated-IQ3_S', 1, 2, 16.6 * GB, sha(6)),
+      shard('', 'Qwen4-35B-A3B-GSQ-RCO-abliterated-IQ3_S', 2, 2, 21.7 * GB, sha(7)),
+      { path: 'mmproj-Qwen4-35B-A3B-BF16.gguf', size: 902_822_144, lfs: { oid: sha(8), size: 902_822_144 } },
+    ];
+    const entries = communityFromTree({ id: 'SC117/Qwen4-35B-A3B-abliterated-UD-GGUF', sha: REV, downloads: 5000 }, tree);
+    expect(entries).toHaveLength(1);
+    const qwen4 = entries[0]!;
+    expect(qwen4.family).toBe('qwen4');
+    expect(qwen4.name).toBe('SC117 · abliterated-UD · Qwen4-35B');
+    expect(qwen4.quants).toEqual(['UD-Q4_K_XL', 'GSQ-RCO-IQ3_S']);
+    expect(qwen4.images).toBe(true);
+    expect(qwen4.mmproj?.path).toBe('mmproj-Qwen4-35B-A3B-BF16.gguf');
+
+    const req = communitySetupRequest(qwen4, 'UD-Q4_K_XL');
+    expect(req.mmproj?.path).toBe('mmproj-Qwen4-35B-A3B-BF16.gguf');
+    const disk = communityDiskEstimate(qwen4, 'UD-Q4_K_XL');
+    expect(disk.packGB).toBe(27);
+    expect(disk.mtpGB).toBe(0);
+    expect(disk.officialGB).toBeCloseTo(11.5, 1);
+
+    const profile = { id: 'rt1', name: 'local', baseUrl: 'http://127.0.0.1:8080', installDir: 'C:\\Strata', pythonPath: 'C:\\Strata\\python.exe', configPath: 'C:\\Strata\\strata.json', managed: true as const };
+    const snap = snapshotCommunityDownloadRequest(profile, qwen4, 'GSQ-RCO-IQ3_S', 131072, true, {});
+    expect(snap).toMatchObject({ model: 'qwen4', quant: 'GSQ-RCO-IQ3_S', context: 131072, images: true });
+    expect(() => snapshotCommunityDownloadRequest(profile, qwen4, 'UD-Q4_K_M', 32768, false, {})).toThrow();
+  });
+
+  it('discovers single-file Qwen3.6-35B-A3B and Gyro abliterated builds while keeping official Gyro excluded', () => {
+    expect(isKnownRepo('agentionai/Qwen3.8-Flash-Next-Gyro-GGUF')).toBe(true);
+    expect(isKnownRepo('agentionai/Qwen3.8-Flash-Next-Gyro-abliterated-Huihui-GGUF')).toBe(false);
+    expect(isKnownRepo('strata-engine/Qwen4-35B-A3B-Strata')).toBe(true);
+
+    const q36 = communityFromTree({ id: 'someone/Qwen3.6-35B-A3B-abliterated-GGUF', sha: REV }, [
+      { path: 'Qwen3.6-35B-A3B-abliterated-UD-Q4_K_XL.gguf', size: 22 * GB, lfs: { oid: sha(11), size: 22 * GB } },
+      { path: 'Qwen3.6-35B-A3B-abliterated-Q8_0.gguf', size: 37 * GB, lfs: { oid: sha(12), size: 37 * GB } },
+      { path: 'mmproj-F16.gguf', size: 900_000_000, lfs: { oid: sha(13), size: 900_000_000 } },
+    ]);
+    expect(q36).toHaveLength(1);
+    expect(q36[0]).toMatchObject({ family: 'qwen36', name: 'someone · abliterated · Qwen3.6-35B', quants: ['UD-Q4_K_XL', 'Q8_0'], images: true });
+    expect(communityDiskEstimate(q36[0]!, 'UD-Q4_K_XL')).toMatchObject({ packGB: 0, mtpGB: 0 });
+    expect(communitySetupRequest(q36[0]!, 'UD-Q4_K_XL')).not.toHaveProperty('mmproj');
+
+    const gyro = communityFromTree({ id: 'agentionai/Qwen3.8-Flash-Next-Gyro-abliterated-Huihui-GGUF', sha: REV }, [
+      { path: 'Qwen3.8-Flash-Next-Gyro-S-abliterated-TQ1_0-noPLE.gguf', size: 29 * GB, lfs: { oid: sha(21), size: 29 * GB } },
+      { path: 'Qwen3.8-Flash-Next-Gyro-S-abliterated-TQ1_0.gguf', size: 58 * GB, lfs: { oid: sha(22), size: 58 * GB } },
+      { path: 'Qwen3.8-Flash-Next-Gyro-M-abliterated-TQ2_0.gguf', size: 92 * GB, lfs: { oid: sha(23), size: 92 * GB } },
+    ]);
+    expect(gyro).toHaveLength(1);
+    expect(gyro[0]).toMatchObject({ family: 'gyro', name: 'agentionai · Gyro-abliterated-Huihui · Gyro', quants: ['TQ1_0', 'TQ2_0'] });
+  });
+
+  it('rejects PLE-only repos, discovers mid-stem Qwen4 GSQ-RCO + cross-repo PLE, Qwen4 .strata tiers, and Ornith-1.5 with conditional noGuardrails', () => {
+    expect(communityFromTree({ id: 'Delgon/Qwen3.8-Flash-Next-PLE-GGUF', sha: REV }, [
+      { path: 'Qwen3.8-Flash-Next-PLE-Q8_0.gguf', size: 54 * GB, lfs: { oid: sha(30), size: 54 * GB } },
+    ])).toEqual([]);
+
+    expect(quantOfStem('Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated')).toBe('GSQ-RCO-IQ2_S');
+    expect(quantOfStem('Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Strata')).toBe('GSQ-RCO-IQ3_XXS');
+
+    const sc117Gsq = communityFromTree({ id: 'SC117/Qwen4-35B-A3B-abliterated-GSQ-RCO-GGUF', sha: REV }, [
+      { path: 'Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated-00001-of-00002.gguf', size: 13.4 * GB, lfs: { oid: sha(31), size: 13.4 * GB } },
+      { path: 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-abliterated-00001-of-00002.gguf', size: 15.5 * GB, lfs: { oid: sha(32), size: 15.5 * GB } },
+    ]);
+    expect(sc117Gsq).toHaveLength(1);
+    expect(sc117Gsq[0]!.quants).toEqual(['GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS']);
+    expect(sc117Gsq[0]!.quantInfo['GSQ-RCO-IQ2_S']!.files[1]).toMatchObject({
+      repo: 'unsloth/Qwen4-35B-A3B-GGUF',
+      sha256: '537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e',
+    });
+
+    const aleshaGsq = communityFromTree({ id: 'alesha-pro/Qwen4-35B-A3B-GSQ-RCO-Uncensored-GGUF', sha: REV }, [
+      { path: 'Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf', size: 15.5 * GB, lfs: { oid: sha(33), size: 15.5 * GB } },
+      { path: 'ngram/Qwen4-35B-A3B-ngram-IQ4_NL.gguf', size: 11_520_258_240, lfs: { oid: '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4', size: 11_520_258_240 } },
+    ]);
+    expect(aleshaGsq).toHaveLength(1);
+    expect(aleshaGsq[0]!.quantInfo['GSQ-RCO-IQ3_XXS']!.files[1]).toMatchObject({
+      path: 'ngram/Qwen4-35B-A3B-ngram-IQ4_NL.gguf',
+    });
+
+    const q4Strata = communityFromTree({ id: 'SC117/Qwen4-35B-A3B-abliterated-Strata', sha: REV }, [
+      { path: 'Qwen4-35B-A3B-Compact-abliterated.strata', size: 11_489_329_152, lfs: { oid: sha(40), size: 11_489_329_152 } },
+      { path: 'Qwen4-35B-A3B-Balanced-abliterated.strata', size: 22_636_199_936, lfs: { oid: sha(41), size: 22_636_199_936 } },
+      { path: 'Qwen4-35B-A3B-PLE-Q4.gguf', size: 11_520_226_288, lfs: { oid: '2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60', size: 11_520_226_288 } },
+      { path: 'Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata', size: 375_226_368, lfs: { oid: '33251c4b0d37c7f1daae070c85d27636310a097a7353f5595f6e9114a4632248', size: 375_226_368 } },
+      { path: 'Qwen4-35B-A3B-Vision.strata', size: 893_190_144, lfs: { oid: '950cf1924f70cc7022d77a8608e2530441c877c4668095571392ded39f2005b0', size: 893_190_144 } },
+      { path: 'tokenizer/tokenizer.json', size: 13_305_274, lfs: { oid: 'acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e', size: 13_305_274 } },
+    ]);
+    expect(q4Strata).toHaveLength(1);
+    expect(q4Strata[0]).toMatchObject({
+      family: 'qwen4',
+      name: 'SC117 · abliterated-Strata · Qwen4-35B',
+      quants: ['Compact', 'Balanced'],
+      images: true,
+    });
+    expect(q4Strata[0]!.risks).toEqual(['unverified', 'noGuardrails']);
+    expect(communityDiskEstimate(q4Strata[0]!, 'Compact')).toMatchObject({ packGB: 0, mtpGB: 0 });
+    expect(communityDiskEstimate(q4Strata[0]!, 'Compact').officialGB).toBeGreaterThan(12);
+
+    const ornithNeutral = communityFromTree({ id: 'ornith-ai/Ornith-1.5-35B-A3B-GGUF', sha: REV }, [
+      { path: 'Ornith-1.5-35B-Q4_K_M.gguf', size: 21.7 * GB, lfs: { oid: sha(50), size: 21.7 * GB } },
+      { path: 'Ornith-1.5-35B-Q8_0.gguf', size: 37.8 * GB, lfs: { oid: sha(51), size: 37.8 * GB } },
+      { path: 'mmproj-Ornith-1.5-35B-BF16.gguf', size: 902_822_240, lfs: { oid: sha(52), size: 902_822_240 } },
+    ]);
+    expect(ornithNeutral).toHaveLength(1);
+    expect(ornithNeutral[0]).toMatchObject({
+      family: 'ornith',
+      name: 'ornith-ai · Ornith-1.5',
+      quants: ['Q4_K_M', 'Q8_0'],
+      images: true,
+      risks: ['unverified'],
+    });
+    expect(communityDiskEstimate(ornithNeutral[0]!, 'Q4_K_M')).toMatchObject({ packGB: 0, mtpGB: 0 });
   });
 });

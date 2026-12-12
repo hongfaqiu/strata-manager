@@ -145,7 +145,7 @@ try {
     await page.getByRole('link', { name: /MAC\.md/ }).first().waitFor();
   }, { shot: 'catalog-mac-48gb-official.png' });
   await run('community scope labels sources and risks, and blocks Mac-only gaps with the reason', 'onboarding-app.html?state=model&mac=m5pro#guide', async page => {
-    await page.locator('[data-testid="ob-model-scope"]').getByText('社区 · 无审查').click();
+    await page.locator('[data-testid="ob-model-scope"]').getByText('社区模型').click();
     await page.getByRole('radio', { name: /SC117 abliterated\s*Q2_0/ }).waitFor();
     await page.getByText('去拒答向量在 Mac 引擎未移植，等同官方版。').first().waitFor();
     await page.getByText(/gemv/).first().waitFor();
@@ -157,7 +157,7 @@ try {
     assert.equal(await page.evaluate(() => window.__fixture.calls.filter(call => call.command === 'hf_models_api' && call.args.path.startsWith('/api/models/ISTA-DASLab')).length), 0, 'official repos are not re-discovered');
   }, { shot: 'catalog-mac-48gb-community.png' });
   await run('community download pins the revision and runs the community setup', 'onboarding-app.html?state=model-offline&hf=offline#guide', async page => {
-    await page.locator('[data-testid="ob-model-scope"]').getByText('社区 · 无审查').click();
+    await page.locator('[data-testid="ob-model-scope"]').getByText('社区模型').click();
     await page.getByText('无法连接 Hugging Face，只显示内置条目').waitFor();
     await page.getByRole('radio', { name: /SC117 abliterated\s*IQ3_XXS/ }).click();
     await page.getByRole('button', { name: /下载并准备/ }).click();

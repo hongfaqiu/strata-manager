@@ -6,11 +6,21 @@ import { huggingFaceApi, loadStore, saveStore } from './bridge';
 import { communityFromTree, isKnownRepo, isRepoId, isRevision } from './community-catalog';
 import type { CommunityModel, HfModelInfo, HfTreeEntry } from './community-catalog';
 
-export const COMMUNITY_CACHE_KEY = 'communityDiscoveryV1';
+export const COMMUNITY_CACHE_KEY = 'communityDiscoveryV3';
 export const COMMUNITY_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
-/** Searches that cover Strata's runnable layouts (GSQ-RCO shards; Unsloth UD files of Qwen3.8-Flash-Next). */
-export const COMMUNITY_SEARCHES = ['GSQ-RCO', 'Qwen3.8-Flash-Next'];
-const MAX_CANDIDATES = 12;
+export interface CommunitySearchSpec { term: string; gguf: boolean; limit: number }
+/** Searches that cover all Strata-compatible community layouts (Qwen4 GGUF/.strata, Ornith-1.5, Qwen3.6, GSQ-RCO, and Qwen3.8-Flash-Next). */
+export const COMMUNITY_SEARCH_SPECS: readonly CommunitySearchSpec[] = [
+  { term: 'Qwen4-35B-A3B', gguf: true, limit: 25 },
+  { term: 'Qwen4-35B-A3B-Strata', gguf: false, limit: 10 },
+  { term: 'Ornith-1.5-35B-A3B', gguf: true, limit: 8 },
+  { term: 'Qwen3.6-35B-A3B', gguf: true, limit: 8 },
+  { term: 'GSQ-RCO', gguf: true, limit: 10 },
+  { term: 'Qwen3.8-Flash-Next', gguf: true, limit: 8 },
+];
+export const COMMUNITY_SEARCHES = COMMUNITY_SEARCH_SPECS.map(spec => spec.term);
+const MAX_CANDIDATES = 64;
+const TREE_CONCURRENCY = 8;
 
 export interface CommunityCache { fetchedAt: number; entries: CommunityModel[] }
 export type DiscoveryState = 'fresh' | 'cached' | 'stale' | 'offline';
@@ -31,30 +41,41 @@ const defaults: DiscoveryDeps = {
 const validCache = (value: unknown): value is CommunityCache => !!value && typeof value === 'object'
   && typeof (value as CommunityCache).fetchedAt === 'number' && Array.isArray((value as CommunityCache).entries);
 
-/** Search → candidates (GGUF, not official / built-in) → pinned revision → tree → runnable entries. */
+/** Search → candidates (not official / built-in) → pinned revision → tree → runnable entries. */
 export async function fetchCommunityModels(get: DiscoveryDeps['get']): Promise<CommunityModel[]> {
   const seen = new Map<string, HfModelInfo>();
   let searched = 0;
-  for (const term of COMMUNITY_SEARCHES) {
+  for (const spec of COMMUNITY_SEARCH_SPECS) {
     try {
-      const list = JSON.parse(await get(`/api/models?search=${encodeURIComponent(term)}&filter=gguf&sort=downloads&direction=-1&limit=40`)) as HfModelInfo[];
+      const filter = spec.gguf ? '&filter=gguf' : '';
+      const list = JSON.parse(await get(`/api/models?search=${encodeURIComponent(spec.term)}${filter}&sort=downloads&direction=-1&limit=40`)) as HfModelInfo[];
       searched++;
-      for (const item of Array.isArray(list) ? list : []) {
-        if (item && typeof item.id === 'string' && isRepoId(item.id) && !isKnownRepo(item.id) && !seen.has(item.id)) seen.set(item.id, item);
+      const top = (Array.isArray(list) ? list : [])
+        .filter(item => item && typeof item.id === 'string' && isRepoId(item.id) && !isKnownRepo(item.id))
+        .sort((a, b) => (b.downloads ?? 0) - (a.downloads ?? 0))
+        .slice(0, spec.limit);
+      for (const item of top) {
+        if (!seen.has(item.id)) seen.set(item.id, item);
       }
     } catch { /* one failing search does not drop the other */ }
   }
   if (!searched) throw new Error('Hugging Face search unavailable');
   const candidates = [...seen.values()].sort((a, b) => (b.downloads ?? 0) - (a.downloads ?? 0)).slice(0, MAX_CANDIDATES);
-  const results = await Promise.all(candidates.map(async candidate => {
-    try {
-      const info = JSON.parse(await get(`/api/models/${candidate.id}`)) as HfModelInfo;
-      if (!info?.sha || !isRevision(info.sha) || info.id !== candidate.id) return [];
-      const tree = JSON.parse(await get(`/api/models/${candidate.id}/tree/${info.sha}?recursive=true`)) as HfTreeEntry[];
-      return Array.isArray(tree) ? communityFromTree({ ...candidate, ...info }, tree) : [];
-    } catch { return []; }
-  }));
-  return results.flat();
+  const out: CommunityModel[] = [];
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < candidates.length) {
+      const candidate = candidates[cursor++]!;
+      try {
+        const info = JSON.parse(await get(`/api/models/${candidate.id}`)) as HfModelInfo;
+        if (!info?.sha || !isRevision(info.sha) || info.id !== candidate.id) continue;
+        const tree = JSON.parse(await get(`/api/models/${candidate.id}/tree/${info.sha}?recursive=true`)) as HfTreeEntry[];
+        if (Array.isArray(tree)) out.push(...communityFromTree({ ...candidate, ...info }, tree));
+      } catch { /* skip broken/inaccessible repo */ }
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(TREE_CONCURRENCY, candidates.length) }, () => worker()));
+  return out;
 }
 
 /** Cached for 24 h; `force` refreshes. Offline: the last cache (stale) or nothing (built-ins still show). */

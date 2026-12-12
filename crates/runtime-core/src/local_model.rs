@@ -22,12 +22,15 @@ use std::{
 
 /// setup.py MODELS: the quantizations Strata runs. Any other quant in a GGUF name is refused upstream
 /// (`gguf_unsupported`, #444): the engine has no kernels for it.
-pub const SUPPORTED_QUANTS: [&str; 19] = [
+pub const SUPPORTED_QUANTS: [&str; 26] = [
     "Q2_0",
     "IQ2_XS",
     "IQ3_XXS",
     "IQ3_S",
     "IQ1_M",
+    "Q4_K_M",
+    "Q5_K_M",
+    "Q6_K",
     "UD-IQ1_M",
     "UD-Q2_0",
     "UD-IQ2_XS",
@@ -39,7 +42,11 @@ pub const SUPPORTED_QUANTS: [&str; 19] = [
     "UD-Q4_K_XL",
     "UD-Q5_K_XL",
     "UD-Q6_K_XL",
+    "UD-Q8_K_XL",
     "Q8_0",
+    "GSQ-RCO-IQ2_S",
+    "GSQ-RCO-IQ3_XXS",
+    "GSQ-RCO-IQ3_S",
     "TQ1_0",
     "TQ2_0",
 ];
@@ -65,8 +72,9 @@ pub fn setup_supports(family: &str, quant: &str) -> bool {
             "Q8_0",
         ]
         .contains(&quant),
-        // setup.py OWN_PATH_FAMILIES qwen36; MIN_ENGINE (0,1,45)
+        // setup.py OWN_PATH_FAMILIES qwen36 / ornith; MIN_ENGINE (0,1,45)
         "qwen36" => ["UD-Q4_K_XL", "UD-Q6_K_XL", "Q8_0"].contains(&quant),
+        "ornith" => ["Q4_K_M", "Q5_K_M", "Q6_K", "Q8_0"].contains(&quant),
         // setup.py FAMILIES gyro (agentionai): Gyro-S (TQ1_0), Gyro-M (TQ2_0); GYRO_ENGINE (0,1,45,1).
         "gyro" => ["TQ1_0", "TQ2_0"].contains(&quant),
         // setup.py MULTI_FILE_FAMILIES deepseek41 (Strata 0.2.5+): the official IST-DAS sets, and from 0.2.9 Unsloth's
@@ -75,7 +83,10 @@ pub fn setup_supports(family: &str, quant: &str) -> bool {
         // setup.py FAMILIES nvfp4 (ready-made packs, NVIDIA only): NVFP4, NVFP4-NVIDIA, NVFP4-QAD (prepared here).
         "nvfp4" => crate::disk::nvfp4::set(quant).is_some(),
         // Strata 0.2.26+ Qwen4-35B-A3B (upstream --family qwen4-35b-a3b): .strata builds + Unsloth UD GGUFs + GSQ-RCO GGUFs (0.2.29+).
-        "qwen4" => crate::disk::qwen4::set(quant).is_some(),
+        "qwen4" => {
+            crate::disk::qwen4::set(quant).is_some()
+                || matches!(quant, "UD-Q5_K_XL" | "UD-Q6_K_XL" | "UD-Q8_K_XL")
+        }
         // Strata 0.2.25+ inclusionAI Ling-3.2-Air (upstream --family ling-3.2-air): SQ-96 .strata + MTP.
         "ling32" => crate::disk::ling32::set(quant).is_some(),
         _ => false,
@@ -92,10 +103,10 @@ pub fn setup_cli_family(family: &str) -> &str {
     }
 }
 
-const FAMILIES: [&str; 8] = [
-    "qwen", "swift", "coder", "unsloth", "qwen36", "gyro", "qwen4", "ling32",
+const FAMILIES: [&str; 9] = [
+    "qwen", "swift", "coder", "unsloth", "qwen36", "ornith", "gyro", "qwen4", "ling32",
 ];
-const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA），Qwen4-35B-A3B 的 Compact、Balanced、Ultra（.strata）与 Unsloth UD-Q4_K_XL、UD-IQ4_XS、UD-IQ3_XXS（Strata 0.2.26+），以及 inclusionAI Ling-3.2-Air 的 SQ-96（.strata，Strata 0.2.25+；上游 setup.py #444）";
+const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，Ornith-1.5-35B-A3B 的 Q4_K_M、Q5_K_M、Q6_K、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA），Qwen4-35B-A3B 的 Compact、Balanced、Ultra（.strata）与 Unsloth UD-Q4_K_XL、UD-IQ4_XS、UD-IQ3_XXS（Strata 0.2.26+），以及 inclusionAI Ling-3.2-Air 的 SQ-96（.strata，Strata 0.2.25+；上游 setup.py #444）";
 const MAX_ENTRIES: usize = 4096;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -225,7 +236,18 @@ fn is_quant_token(token: &str) -> bool {
 /// Catalog name `UD-IQ4_XS-v31` may appear on a stem; Hub files for that set stay `…-UD-IQ4_XS-…`
 /// and are distinguished by four shards via `official_choice` / `model_spec`.
 pub fn quant_of(stem: &str) -> Option<String> {
+    let lower = stem.to_ascii_lowercase();
     let tokens: Vec<&str> = stem.split('-').collect();
+    if lower.contains("qwen4") && lower.contains("35b-a3b") && lower.contains("gsq-rco") {
+        for win in tokens.windows(3) {
+            if win[0].eq_ignore_ascii_case("gsq") && win[1].eq_ignore_ascii_case("rco") {
+                let upper = win[2].to_ascii_uppercase();
+                if matches!(upper.as_str(), "IQ2_S" | "IQ3_XXS" | "IQ3_S") {
+                    return Some(format!("GSQ-RCO-{upper}"));
+                }
+            }
+        }
+    }
     let mut last_i = tokens.len().checked_sub(1)?;
     let mut v31 = false;
     let last_tok = tokens[last_i];
@@ -241,11 +263,17 @@ pub fn quant_of(stem: &str) -> Option<String> {
         return None;
     }
     let ud = last_i >= 1 && tokens[last_i - 1].eq_ignore_ascii_case("UD");
-    let base = format!(
-        "{}{}",
-        if ud { "UD-" } else { "" },
-        last.to_ascii_uppercase()
-    );
+    let upper = last.to_ascii_uppercase();
+    if !ud
+        && !v31
+        && lower.contains("qwen4")
+        && lower.contains("35b-a3b")
+        && lower.contains("gsq-rco")
+        && matches!(upper.as_str(), "IQ2_S" | "IQ3_XXS" | "IQ3_S")
+    {
+        return Some(format!("GSQ-RCO-{upper}"));
+    }
+    let base = format!("{}{}", if ud { "UD-" } else { "" }, upper);
     Some(if v31 { format!("{base}-v31") } else { base })
 }
 
@@ -273,8 +301,15 @@ fn official_choice(first: &str) -> Option<(String, String)> {
 /// guessed into a Qwen3.8 family just because its quantization is one Strata runs.
 pub(crate) fn inferred_family(stem: &str, quant: &str) -> Option<&'static str> {
     let lower = stem.to_ascii_lowercase();
+    if lower.split(['-', '_']).any(|t| t == "ple") {
+        return None;
+    }
     let family = if matches!(quant, "TQ1_0" | "TQ2_0") {
         "gyro"
+    } else if lower.contains("ornith-1.5") && lower.contains("35b") {
+        "ornith"
+    } else if lower.contains("qwen4") && lower.contains("35b-a3b") {
+        "qwen4"
     } else if lower.contains("qwen3.6") {
         "qwen36"
     } else if lower.contains("swift") {
@@ -295,20 +330,23 @@ pub(crate) fn inferred_family(stem: &str, quant: &str) -> Option<&'static str> {
     if family == "gyro" && !lower.contains("-gyro") {
         return None;
     }
+    if family == "qwen4" && !(quant.starts_with("UD-") || quant.starts_with("GSQ-RCO-")) {
+        return None;
+    }
     if family == "qwen36" && !lower.contains("35b-a3b") {
         return None;
     }
-    if family != "qwen36" && !lower.contains("flash-next") {
+    if !matches!(family, "qwen36" | "qwen4" | "ornith") && !lower.contains("flash-next") {
         return None;
     }
     Some(family)
 }
 
 /// The GGUF `general.architecture` a family's engine path reads (upstream `model_family_from_arch`):
-/// Qwen3.6-35B-A3B is `qwen35moe`, every Qwen3.8-Flash-Next family is `qwen4exp`.
+/// Qwen3.6-35B-A3B and Ornith-1.5-35B-A3B are `qwen35moe`, Flash-Next families are `qwen4exp`.
 fn family_architecture(family: &str) -> &'static str {
     match family {
-        "qwen36" => "qwen35moe",
+        "qwen36" | "ornith" => "qwen35moe",
         _ => "qwen4exp",
     }
 }
@@ -1208,12 +1246,15 @@ fn renamed_slug(stem: &str, quant: &str) -> String {
     }
 }
 
-/// How a scanned group is installed apart, or None (official files, Qwen3.6, ORCA).
+/// How a scanned group is installed apart, or None (official files, Qwen3.6, Ornith, ORCA).
 pub(crate) fn renamed_copy(directory: &Path, group: &LocalModelGroup) -> Option<RenamedCopy> {
     if group.kind != "renamed" {
         return None;
     }
     let (family, quant) = (group.family.as_deref()?, group.quant.as_deref()?);
+    if matches!(family, "qwen36" | "ornith") {
+        return None;
+    }
     let tag = crate::community_model::setup_tag(family, quant)?;
     let slug = renamed_slug(&group.name, quant);
     let model_name = renamed_model_name(&slug, quant);
@@ -1896,15 +1937,49 @@ mod tests {
                 "gyro",
             ),
             ("Qwen3.8-Flash-Next-Gyro-S-TQ1_0", "TQ1_0", "gyro"),
+            (
+                "Qwen4-35B-A3B-abliterated-UD-Q4_K_XL",
+                "UD-Q4_K_XL",
+                "qwen4",
+            ),
+            (
+                "Huihui-Qwen4-35B-A3B-abliterated-UD-Q8_K_XL",
+                "UD-Q8_K_XL",
+                "qwen4",
+            ),
+            (
+                "Qwen4-35B-A3B-GSQ-RCO-abliterated-IQ3_S",
+                "GSQ-RCO-IQ3_S",
+                "qwen4",
+            ),
+            ("Ornith-1.5-35B-Q4_K_M", "Q4_K_M", "ornith"),
+            ("Ornith-1.5-35B-A3B-CRACK-Q8_0", "Q8_0", "ornith"),
         ] {
             assert_eq!(inferred_family(stem, quant), Some(family), "{stem}");
         }
-        // New models with a quantization Strata runs are not guessed into a Qwen3.8 family.
+        assert_eq!(
+            quant_of("Qwen4-35B-A3B-GSQ-RCO-abliterated-IQ3_S").as_deref(),
+            Some("GSQ-RCO-IQ3_S")
+        );
+        assert_eq!(
+            quant_of("Qwen4-35B-A3B-GSQ-RCO-IQ2_S-abliterated").as_deref(),
+            Some("GSQ-RCO-IQ2_S")
+        );
+        assert_eq!(
+            quant_of("Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-Strata").as_deref(),
+            Some("GSQ-RCO-IQ3_XXS")
+        );
+        assert!(setup_supports("qwen4", "UD-Q8_K_XL"));
+        assert!(setup_supports("qwen4", "GSQ-RCO-IQ2_S"));
+        assert!(setup_supports("ornith", "Q4_K_M"));
+        // New models and PLE-only tables are never guessed into an executable family.
         for (stem, quant) in [
+            ("Qwen3.8-Flash-Next-PLE-Q8_0", "Q8_0"),
             ("DeepSeek-V4.1-Flash-1017-UD-Q4_K_XL", "UD-Q4_K_XL"),
             ("DeepSeek-V4.1-Flash-1017-Q8_0", "Q8_0"),
             ("Qwen4-Next-80B-A3B-IQ3_S", "IQ3_S"),
             ("Qwen4-Next-80B-A3B-UD-Q4_K_XL", "UD-Q4_K_XL"),
+            ("Qwen4-35B-A3B-Uncensored-Q4_K_M", "Q4_K_M"),
             ("my-qwen-IQ3_XXS", "IQ3_XXS"),
             ("Qwen3.8-Flash-Next-IQ3_S", "IQ3_S"),
             ("Qwen3.6-27B-UD-Q4_K_XL", "UD-Q4_K_XL"),
@@ -1913,6 +1988,21 @@ mod tests {
         ] {
             assert_eq!(inferred_family(stem, quant), None, "{stem}");
         }
+        let ornith_group = LocalModelGroup {
+            id: "o1".into(),
+            name: "Ornith-1.5-35B-Q4_K_M".into(),
+            first_shard: "Ornith-1.5-35B-Q4_K_M.gguf".into(),
+            quant: Some("Q4_K_M".into()),
+            kind: "renamed".into(),
+            family: Some("ornith".into()),
+            shards: vec![],
+            total_bytes: BIG,
+            complete: true,
+            installable: true,
+            warnings: vec![],
+            problems: vec![],
+        };
+        assert!(renamed_copy(Path::new("."), &ornith_group).is_none());
     }
 
     #[test]

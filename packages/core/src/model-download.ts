@@ -1,4 +1,5 @@
 import { MODEL_CATALOG, catalogContextLocked } from './catalog';
+import { setupSupports, type CommunityModel } from './community-catalog';
 import { deepseek41ContextProblem } from './deepseek41-context';
 import { normalizeOfficialSetupOptions, type OfficialSetupOptions } from './official-setup';
 import type { ServiceProfile } from './types';
@@ -119,6 +120,34 @@ export function snapshotModelDownloadRequest(
   return {
     profile: snapshotRuntime(profile),
     model: selection.model, quant: selection.quant, context: selection.context, images: selection.images,
+    options: normalizeOptions(options),
+  };
+}
+
+/** Capture validated community install values for any supported community family (e.g. qwen, unsloth, gyro, qwen36, qwen4). */
+export function snapshotCommunityDownloadRequest(
+  profile: ServiceProfile,
+  model: CommunityModel,
+  quant: string,
+  context: number,
+  images: boolean,
+  options: OfficialSetupOptions,
+): ModelDownloadRequest {
+  if (!model || !setupSupports(model.family, quant) || !model.quantInfo[quant]) {
+    throw new Error('请选择受支持的社区模型和量化版本 / Select a supported community model and quantization');
+  }
+  if (typeof context !== 'number' || !Number.isInteger(context) || context < 512 || context > 1048576) {
+    throw new Error('上下文长度须为 512–1048576 的整数 / Context must be an integer from 512 to 1048576');
+  }
+  if (typeof images !== 'boolean' || (images && !model.images)) {
+    throw new Error('所选社区模型不支持此图像选项 / Invalid image support option for the selected community model');
+  }
+  return {
+    profile: snapshotRuntime(profile),
+    model: model.family,
+    quant,
+    context,
+    images,
     options: normalizeOptions(options),
   };
 }

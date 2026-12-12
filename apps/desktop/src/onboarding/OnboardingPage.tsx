@@ -370,7 +370,7 @@ function ModelStep(props: StepProps & { runtimeProfile?: ServiceProfile }) {
     try {
       if (communityRow) {
         if (!props.onCommunitySetup) throw new Error(t('obDesktopOnly'));
-        const snapshot = core.snapshotModelDownloadRequest(runtime, { model: communityRow.model.family, quant: selected.quant, context: selected.context, images: selected.images && communityRow.model.images }, options);
+        const snapshot = core.snapshotCommunityDownloadRequest(runtime, communityRow.model, selected.quant, selected.context, selected.images && communityRow.model.images, options);
         const task = await props.onCommunitySetup(snapshot.profile, core.communitySetupRequest(communityRow.model, selected.quant), snapshot.context, snapshot.images, snapshot.options);
         if (task) props.onProgress({ setupTaskId: task.id, selection: selected });
         return;

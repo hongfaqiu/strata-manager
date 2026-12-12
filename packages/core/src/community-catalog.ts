@@ -13,8 +13,10 @@ import type { RuntimePackagePlatform } from './local-runtime-package';
 /** setup.py MODELS / local_model.rs SUPPORTED_QUANTS: the quantizations the engine has kernels for. */
 export const SUPPORTED_QUANTS = [
   'Q2_0', 'IQ2_XS', 'IQ3_XXS', 'IQ3_S', 'IQ1_M',
+  'Q4_K_M', 'Q5_K_M', 'Q6_K',
   'UD-IQ1_M', 'UD-Q2_0', 'UD-IQ2_XS', 'UD-Q2_K_XL', 'UD-IQ3_XXS', 'UD-Q3_K_XL', 'UD-IQ4_XS-v31',
-  'UD-IQ4_XS', 'UD-Q4_K_XL', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'Q8_0',
+  'UD-IQ4_XS', 'UD-Q4_K_XL', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'Q8_0',
+  'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S',
   'TQ1_0', 'TQ2_0',
 ] as const;
 /** local_model.rs setup_supports: (family, quant) pairs the official installer accepts. */
@@ -27,17 +29,18 @@ export const SETUP_FAMILY_QUANTS: Record<string, readonly string[]> = {
     'UD-IQ4_XS', 'UD-Q4_K_XL', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'Q8_0',
   ],
   qwen36: ['UD-Q4_K_XL', 'UD-Q6_K_XL', 'Q8_0'],
+  ornith: ['Q4_K_M', 'Q5_K_M', 'Q6_K', 'Q8_0'],
   gyro: ['TQ1_0', 'TQ2_0'],
   // Ready-made NVFP4 packs (NVFP4_REPOS file lists, not GGUF shards): installed only from the official catalog.
   nvfp4: ['NVFP4', 'NVFP4-NVIDIA', 'NVFP4-QAD'],
   // Qwen4-35B-A3B (Strata 0.2.26+, upstream --family qwen4-35b-a3b): .strata builds + Unsloth UD GGUFs + ISTA-DASLab GSQ-RCO GGUFs (0.2.29+).
-  qwen4: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S'],
+  qwen4: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S'],
   // inclusionAI Ling-3.2-Air (Strata 0.2.25+, upstream --family ling-3.2-air): SQ-96 .strata + MTP.
   ling32: ['SQ-96'],
 };
 export const setupSupports = (family: string, quant: string) => !!SETUP_FAMILY_QUANTS[family]?.includes(quant);
 
-export interface CommunityFile { path: string; size: number; sha256?: string }
+export interface CommunityFile { path: string; size: number; sha256?: string; repo?: string; revision?: string }
 export interface CommunityQuant { files: CommunityFile[]; downloadGB: number; ramGB: number }
 /** gsq-rco: weights baked; control-vector: official weights + a refusal-direction vector; orca: ORCA.md import. */
 export type CommunityKind = 'gsq-rco' | 'control-vector' | 'orca';
@@ -74,7 +77,13 @@ const gb = (bytes: number) => Math.round(bytes / GB * 10) / 10;
 const officialRam = (family: string, quant: string) => MODEL_CATALOG.find(m => m.family === family)?.quantInfo[quant]?.ramGB;
 const quantEntry = (files: CommunityFile[], family: string, quant: string): CommunityQuant => {
   const bytes = files.reduce((sum, file) => sum + file.size, 0);
-  return { files, downloadGB: gb(bytes), ramGB: officialRam(family, quant) ?? Math.ceil(files[0]!.size / GB + 10) };
+  const ramGB = officialRam(family, quant)
+    ?? (family === 'qwen4'
+      ? Math.ceil(bytes / GB) + 2
+      : family === 'ornith' || family === 'qwen36'
+        ? Math.ceil(bytes / GB)
+        : Math.ceil(files[0]!.size / GB + 10));
+  return { files, downloadGB: gb(bytes), ramGB };
 };
 /** The n-gram table shard 2 is byte-identical across GSQ-RCO sizes (and to ISTA-DASLab's). */
 const NGRAM = { size: 28_800_138_432, sha256: '316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113' };
@@ -168,12 +177,49 @@ export function communityQuantAvailability(model: CommunityModel, quant: string,
   return entry;
 }
 
-/** SHA-256 of ISTA-DASLab's official shards (setup.py ISTA_FILES): a community file with one of these is byte-identical. */
+/** SHA-256 of official shards (setup.py ISTA_FILES & qwen4_family.GGUF_PLE_SHARDS / FILES): a community file with one of these is byte-identical. */
+const QWEN4_PLE_IQ4_SHA = '419b93856e79a6f2338160d98d3b6b75042c57786af92c3010405b7b808dc4b4';
+const QWEN4_PLE_Q5_1_SHA = '936673997e4764f046df6db5b59875c26b2b7cd0dfeb4e369458b02bb9c2f25e';
+const QWEN4_PLE_Q8_SHARD2_SHA = '537fac733dd303202d4d13e517fd27eb0726b4e6452a45ae6540fa5db067ba0e';
+const QWEN4_PLE_Q4_SHA = '2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60';
+const QWEN4_MTP_STRATA_SHA = '33251c4b0d37c7f1daae070c85d27636310a097a7353f5595f6e9114a4632248';
+const QWEN4_VISION_STRATA_SHA = '950cf1924f70cc7022d77a8608e2530441c877c4668095571392ded39f2005b0';
+const QWEN4_TOKENIZER_SHA = 'acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e';
+const QWEN4_TOKENIZER_SIZE = 13_305_274;
+const OFFICIAL_QWEN4_PLE_Q8_SHARD2: CommunityFile = {
+  repo: 'unsloth/Qwen4-35B-A3B-GGUF',
+  revision: '85a51187d937d87d799be9a10fa30732ee31432c',
+  path: 'UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf',
+  size: 21_760_487_616,
+  sha256: QWEN4_PLE_Q8_SHARD2_SHA,
+};
+const OFFICIAL_QWEN4_TOKENIZER_JSON: CommunityFile = {
+  repo: 'Qwen/Qwen4-35B-A3B',
+  revision: 'e45bb9529f2e6c3f4c2c91984926a3e1619f296d',
+  path: 'tokenizer.json',
+  size: QWEN4_TOKENIZER_SIZE,
+  sha256: QWEN4_TOKENIZER_SHA,
+};
+
 export const OFFICIAL_SHARD_SHA256 = new Set([
   '69820c02ec7d0b45ef2ebb19d6620299db749fe2aded7f39f93c6b88b199b720', '92cee27ae5bbadcd732416a0f7a7f0acc092399dbbe8f5a5efa707c2ec0a49d7',
   '219ea929900dfa9ef091f3aa473fdba6874b65fcb36526d7d851ac9e95856d15', '4c1eb2ceb4915e1192f4f386021897bde56a97f40a0bb78bb86465e0f7d2aca3',
   '316b46f3a2dbd68c900f43136ab9449f9dcc3725dfd8c794847c204bc161e113',
+  QWEN4_PLE_IQ4_SHA,
+  QWEN4_PLE_Q5_1_SHA,
+  QWEN4_PLE_Q8_SHARD2_SHA,
+  QWEN4_PLE_Q4_SHA,
+  'd40e5a44c5859d1a9c215c219feb1108d212898f8f3b74565703e3147d7bbf56',
+  QWEN4_MTP_STRATA_SHA,
+  QWEN4_VISION_STRATA_SHA,
+  'db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e',
+  QWEN4_TOKENIZER_SHA,
 ]);
+const QWEN4_PACK_GB: Record<string, number> = {
+  Compact: 0, Balanced: 0, Ultra: 0,
+  'UD-IQ3_XXS': 20, 'UD-IQ4_XS': 23, 'UD-Q4_K_XL': 27, 'UD-Q5_K_XL': 30, 'UD-Q6_K_XL': 33, 'UD-Q8_K_XL': 45,
+  'GSQ-RCO-IQ2_S': 16, 'GSQ-RCO-IQ3_XXS': 18, 'GSQ-RCO-IQ3_S': 20,
+};
 export interface CommunityDiskEstimate {
   /** All files of the size (GB, decimal). */
   filesGB: number;
@@ -190,12 +236,16 @@ export interface CommunityDiskEstimate {
 /** Disk the community install adds next to the official one (its own data folder): the same figures the native disk plan uses. */
 export function communityDiskEstimate(model: CommunityModel, quant: string): CommunityDiskEstimate {
   const info = model.quantInfo[quant];
-  const files = [...(info?.files ?? []), ...(model.controlVector ? [model.controlVector] : [])];
+  const files = [...(info?.files ?? []), ...(model.family === 'qwen4' && model.mmproj ? [model.mmproj] : []), ...(model.controlVector ? [model.controlVector] : [])];
   const gb = (bytes: number) => Math.round(bytes / 1e8) / 10;
   const filesGB = gb(files.reduce((sum, file) => sum + file.size, 0));
   const officialGB = gb(files.filter(file => file.sha256 && OFFICIAL_SHARD_SHA256.has(file.sha256)).reduce((sum, file) => sum + file.size, 0));
-  const packGB = model.family === 'qwen' && quant === 'Q2_0' ? 40 : 2;
-  const mtpGB = 8;
+  const packGB = model.family === 'qwen4'
+    ? (QWEN4_PACK_GB[quant] ?? 25)
+    : model.family === 'qwen36' || model.family === 'ornith'
+      ? 0
+      : model.family === 'qwen' && quant === 'Q2_0' ? 40 : 2;
+  const mtpGB = model.family === 'qwen4' || model.family === 'qwen36' || model.family === 'ornith' ? 0 : 8;
   return { filesGB, officialGB, packGB, mtpGB, worstGB: Math.round(filesGB + packGB + mtpGB), bestGB: Math.round(filesGB - officialGB + packGB) };
 }
 
@@ -215,9 +265,9 @@ export function officialFamilyBlock(family: string, platform: RuntimePackagePlat
 
 export interface CommunitySetupRequest {
   slug: string; repo: string; revision: string; family: string; quant: string;
-  files: CommunityFile[]; controlVector?: CommunityFile;
+  files: CommunityFile[]; mmproj?: CommunityFile; controlVector?: CommunityFile;
 }
-/** The native run_community_setup request for one entry + quant. Images use Strata's official, SHA-checked projector. */
+/** The native run_community_setup request for one entry + quant. Non-Qwen4 families use Strata's official projector. */
 export function communitySetupRequest(model: CommunityModel, quant: string): CommunitySetupRequest {
   const info = model.quantInfo[quant];
   if (!info) throw new Error(`${model.name} has no ${quant}`);
@@ -225,6 +275,7 @@ export function communitySetupRequest(model: CommunityModel, quant: string): Com
   return {
     slug: model.slug, repo: model.repo, revision: model.revision, family: model.family, quant,
     files: info.files.map(file => ({ ...file })),
+    ...(model.family === 'qwen4' && model.mmproj ? { mmproj: { ...model.mmproj } } : {}),
     ...(model.controlVector ? { controlVector: { ...model.controlVector } } : {}),
   };
 }
@@ -239,76 +290,193 @@ export const isRevision = (revision: string) => REVISION.test(revision);
 
 /** setup.py GGUF_QUANT / local_model.rs quant_of on a file stem (Unsloth's UD- prefix included).
  * Catalog name UD-IQ4_XS-v31 ends with -v31; Hub file stems stay UD-IQ4_XS (distinguished by shard count). */
+const GSQ_QWEN4_QUANTS = new Set(['IQ2_S', 'IQ3_XXS', 'IQ3_S']);
 export function quantOfStem(stem: string): string | undefined {
+  const lower = stem.toLowerCase();
   const tokens = stem.split('-');
+  if (lower.includes('qwen4') && lower.includes('35b-a3b') && lower.includes('gsq-rco')) {
+    for (let i = 0; i <= tokens.length - 3; i++) {
+      if (tokens[i]!.toLowerCase() === 'gsq' && tokens[i + 1]!.toLowerCase() === 'rco') {
+        const q = tokens[i + 2]!.toUpperCase();
+        if (GSQ_QWEN4_QUANTS.has(q)) return `GSQ-RCO-${q}`;
+      }
+    }
+  }
   let last = tokens[tokens.length - 1] ?? '';
   let v31 = false;
   if (/^v\d+$/i.test(last) && tokens.length >= 2) {
     v31 = last.toLowerCase() === 'v31';
     last = tokens[tokens.length - 2] ?? '';
   }
-  if (!/^(I?Q\d+(_[A-Za-z0-9]+)*|BF16|F16|F32)$/i.test(last)) return undefined;
+  if (!/^([IT]?Q\d+(_[A-Za-z0-9]+)*|BF16|F16|F32)$/i.test(last)) return undefined;
   const udIndex = tokens.length - (v31 ? 3 : 2);
   const ud = udIndex >= 0 && tokens[udIndex]!.toUpperCase() === 'UD';
-  const base = `${ud ? 'UD-' : ''}${last.toUpperCase()}`;
+  const baseUpper = last.toUpperCase();
+  if (!ud && !v31 && lower.includes('qwen4') && lower.includes('35b-a3b') && lower.includes('gsq-rco') && GSQ_QWEN4_QUANTS.has(baseUpper)) {
+    return `GSQ-RCO-${baseUpper}`;
+  }
+  const base = `${ud ? 'UD-' : ''}${baseUpper}`;
   return v31 ? `${base}-v31` : base;
 }
 /** local_model.rs inferred_family, restricted to layouts Strata's installer reads in place. */
 export function inferFamily(stem: string, quant: string): string | undefined {
   const lower = stem.toLowerCase();
-  const family = lower.includes('qwen3.6') ? 'qwen36' : lower.includes('swift') ? 'swift' : quant === 'IQ1_M' ? 'coder' : quant.startsWith('UD-') || quant === 'Q8_0' ? 'unsloth' : 'qwen';
+  if (/(?:^|[-_])ple(?:[-_]|$)/.test(lower)) return undefined;
+  const family = quant === 'TQ1_0' || quant === 'TQ2_0'
+    ? 'gyro'
+    : lower.includes('ornith-1.5') && lower.includes('35b')
+      ? 'ornith'
+      : lower.includes('qwen4') && lower.includes('35b-a3b')
+        ? 'qwen4'
+        : lower.includes('qwen3.6')
+          ? 'qwen36'
+          : lower.includes('swift')
+            ? 'swift'
+            : quant === 'IQ1_M'
+              ? 'coder'
+              : quant.startsWith('UD-') || quant === 'Q8_0'
+                ? 'unsloth'
+                : 'qwen';
   if (!setupSupports(family, quant)) return undefined;
   // GSQ-RCO families need ISTA-DASLab's two-shard layout (shard 2 = the n-gram table); Unsloth's need its UD files.
   if ((family === 'qwen' || family === 'swift' || family === 'coder') && !/gsq-rco/i.test(stem)) return undefined;
+  if (family === 'gyro' && !lower.includes('-gyro')) return undefined;
+  if (family === 'qwen4' && !(quant.startsWith('UD-') || quant.startsWith('GSQ-RCO-'))) return undefined;
   if (family === 'qwen36' && !lower.includes('35b-a3b')) return undefined;
-  if (family !== 'qwen36' && !lower.includes('flash-next')) return undefined;
+  if (!['qwen36', 'qwen4', 'ornith'].includes(family) && !lower.includes('flash-next')) return undefined;
   return family;
 }
 
 export interface HfTreeEntry { path: string; size?: number; lfs?: { oid?: string; size?: number } }
 export interface HfModelInfo { id: string; sha?: string; downloads?: number; likes?: number; lastModified?: string; tags?: string[] }
 /** "owner · rest" without the base-model prefix and the -GGUF suffix: rows stay on one line. */
-const displayName = (repo: string) => {
+const displayName = (repo: string, label = '') => {
   const [owner, name] = repo.split('/') as [string, string];
-  const short = name.replace(/^(Huihui-)?Qwen3\.8-Flash-Next-?/i, '').replace(/[-_]?GGUF$/i, '').replace(/^-+|-+$/g, '') || name;
-  return `${owner} · ${short}`;
+  const short = name
+    .replace(/^(Huihui-)?(?:Qwen3\.8-Flash-Next|Qwen4-35B-A3B|Qwen3\.6-35B-A3B|Ornith-1\.5-35B(?:-A3B)?)-?/i, '')
+    .replace(/[-_]?GGUF$/i, '')
+    .replace(/^-+|-+$/g, '');
+  if (!short) return label ? `${owner}${label}` : `${owner} · ${name}`;
+  return `${owner} · ${short}${label}`;
 };
 const slugOf = (repo: string) => repo.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 48).replace(/-+$/, '') || 'model';
 
 /** Names that say the weights were pruned or distilled: Strata's pack layout expects all 512 experts per layer. */
 const ALTERED = /reap|prun|distill/i;
+const AUXILIARY_GGUF = /(?:^|\/)(?:mtp[-_]|.*(?:lora|dflash|patch-|engram|ngram))|(?:^|[-_/])ple(?:[-_.]|$)/i;
+const UNCENSORED_REPO = /uncensored|abliterat|heretic|unbound|dealign|no[-_]?refusal/i;
+
+const COMMUNITY_FAMILY_LABEL: Record<string, string> = {
+  qwen: '',
+  unsloth: ' · Unsloth UD',
+  qwen4: ' · Qwen4-35B',
+  qwen36: ' · Qwen3.6-35B',
+  ornith: ' · Ornith-1.5',
+  gyro: ' · Gyro',
+};
+
+const plePriority = (sha: string, path: string): number => {
+  if (sha === QWEN4_PLE_Q8_SHARD2_SHA) return 5;
+  if (sha === QWEN4_PLE_Q5_1_SHA) return 4;
+  if (sha === QWEN4_PLE_IQ4_SHA) return 3;
+  const lower = path.toLowerCase();
+  if (lower.includes('ngram-q8_0')) return 2;
+  if (lower.includes('ngram-iq4_nl')) return 1;
+  return 0;
+};
 
 /**
  * One repository's tree → one community entry per Strata family with every complete, runnable quantization.
- * Rules: GGUF, quant in SUPPORTED_QUANTS and accepted for the inferred family, every shard of the set present,
- * at least 1 GB in total (Unsloth's first shard is a ~10 MB header, so sizes are judged per set), and no
- * pruned/distilled naming. Qwen3.6 is not discovered: its abliterated builds do not use Strata's layout.
+ * Rules: complete GGUF or Qwen4 `.strata` build, quant in SUPPORTED_QUANTS and accepted for the inferred family,
+ * every shard/companion verified with SHA-256, at least 1 GB in total, and no pruned/distilled/PLE-only naming.
  */
 export function communityFromTree(info: HfModelInfo, tree: HfTreeEntry[]): CommunityModel[] {
   if (!isRepoId(info.id) || !info.sha || !isRevision(info.sha) || ALTERED.test(info.id)) return [];
-  const files = tree.filter(entry => entry.path.toLowerCase().endsWith('.gguf') && !entry.path.split('/').some(part => part === '..' || part === '.'));
+  const safeTree = tree.filter(entry => !entry.path.split('/').some(part => part === '..' || part === '.'));
+  const files = safeTree.filter(entry => entry.path.toLowerCase().endsWith('.gguf'));
   const groups = new Map<string, { family: string; quant: string; total: number; shards: Map<number, CommunityFile> }>();
   let vision = false;
+  let mmprojFile: CommunityFile | undefined;
+  let qwen4RepoPle: { file: CommunityFile; score: number } | undefined;
+  let qwen4PleQ4: CommunityFile | undefined;
+  let qwen4MtpStrata: { file: CommunityFile; score: number } | undefined;
+  let qwen4VisionStrata: CommunityFile | undefined;
+  let qwen4TokenizerJson: CommunityFile | undefined;
+  const qwen4StrataTiers = new Map<string, CommunityFile>();
+
+  for (const entry of safeTree) {
+    const size = entry.lfs?.size ?? entry.size ?? 0;
+    const sha = entry.lfs?.oid && SHA.test(entry.lfs.oid) ? entry.lfs.oid : undefined;
+    const lowerPath = entry.path.toLowerCase();
+    const name = entry.path.split('/').pop()!;
+    const lowerName = name.toLowerCase();
+
+    if (lowerName === 'tokenizer.json' && (lowerPath === 'tokenizer.json' || lowerPath === 'tokenizer/tokenizer.json') && sha === QWEN4_TOKENIZER_SHA && size === QWEN4_TOKENIZER_SIZE) {
+      qwen4TokenizerJson = { path: entry.path, size, sha256: sha };
+      continue;
+    }
+    if (lowerName.endsWith('.gguf') && sha) {
+      if (lowerName === 'qwen4-35b-a3b-ple-q4.gguf' && size >= 10e9) {
+        qwen4PleQ4 = { path: entry.path, size, sha256: sha };
+      }
+      if (/^qwen4-35b-a3b-(?:ngram-.*|.*-00002-of-00002)\.gguf$/i.test(lowerName) && size >= 10e9) {
+        const score = plePriority(sha, entry.path);
+        if (score > 0 && (!qwen4RepoPle || score > qwen4RepoPle.score)) {
+          qwen4RepoPle = { file: { path: entry.path, size, sha256: sha }, score };
+        }
+      }
+    }
+    if (lowerName.endsWith('.strata') && sha && !ALTERED.test(entry.path)) {
+      if (lowerName.includes('vision') && size >= 100e6 && !qwen4VisionStrata) {
+        qwen4VisionStrata = { path: entry.path, size, sha256: sha };
+        continue;
+      }
+      if (lowerName.includes('mtp') && size >= 100e6 && size <= 2e9) {
+        const score = sha === QWEN4_MTP_STRATA_SHA ? 3 : lowerName.includes('-ptq-') ? 2 : 1;
+        if (!qwen4MtpStrata || score > qwen4MtpStrata.score) {
+          qwen4MtpStrata = { file: { path: entry.path, size, sha256: sha }, score };
+        }
+        continue;
+      }
+      if (lowerName.includes('qwen4') && lowerName.includes('35b-a3b') && !lowerName.includes('loop') && size >= 5e9) {
+        const tierMatch = lowerName.match(/(?:^|[-_])(compact|balanced|ultra)(?:[-_.]|$)/i);
+        if (tierMatch) {
+          const tier = tierMatch[1]![0]!.toUpperCase() + tierMatch[1]!.slice(1).toLowerCase();
+          if (!qwen4StrataTiers.has(tier)) qwen4StrataTiers.set(tier, { path: entry.path, size, sha256: sha });
+        }
+      }
+    }
+  }
+
   for (const entry of files) {
     const size = entry.lfs?.size ?? entry.size ?? 0;
     const sha = entry.lfs?.oid && SHA.test(entry.lfs.oid) ? entry.lfs.oid : undefined;
     const name = entry.path.split('/').pop()!;
-    if (/^mmproj/i.test(name)) { vision = true; continue; }
-    if (ALTERED.test(entry.path)) continue;
+    if (/^mmproj/i.test(name)) {
+      vision = true;
+      if (sha && size > 0 && (!mmprojFile || /bf16/i.test(name))) mmprojFile = { path: entry.path, size, sha256: sha };
+      continue;
+    }
+    if (ALTERED.test(entry.path) || AUXILIARY_GGUF.test(entry.path)) continue;
     const shard = name.match(SHARD);
     const stem = shard ? name.slice(0, shard.index) : name.replace(/\.gguf$/i, '');
     const quant = quantOfStem(stem);
     if (!quant || !(SUPPORTED_QUANTS as readonly string[]).includes(quant)) continue;
     const family = inferFamily(stem, quant);
-    if (!family || family === 'qwen36') continue;
-    const key = `${entry.path.slice(0, entry.path.length - name.length)}${stem}`;
+    if (!family) continue;
     const total = shard ? Number(shard[2]) : 1;
+    if (family === 'qwen4' && total !== 2) continue;
+    if ((family === 'qwen36' || family === 'gyro' || family === 'ornith') && total !== 1) continue;
+    const key = `${entry.path.slice(0, entry.path.length - name.length)}${stem}`;
     const group = groups.get(key) ?? { family, quant, total, shards: new Map() };
     group.shards.set(shard ? Number(shard[1]) : 1, { path: entry.path, size, ...(sha ? { sha256: sha } : {}) });
     groups.set(key, group);
   }
   const byFamily = new Map<string, Record<string, CommunityQuant>>();
   for (const group of groups.values()) {
+    if (group.family === 'qwen4' && group.quant.startsWith('GSQ-RCO-') && group.total === 2 && group.shards.size === 1 && group.shards.has(1)) {
+      group.shards.set(2, qwen4RepoPle?.file ?? OFFICIAL_QWEN4_PLE_Q8_SHARD2);
+    }
     if (group.shards.size !== group.total || group.total > 8) continue;
     const ordered = [...group.shards.entries()].sort((a, b) => a[0] - b[0]).map(([, file]) => file);
     if (ordered.some(file => !file.sha256) || ordered.reduce((sum, file) => sum + file.size, 0) < 1e9) continue;
@@ -317,16 +485,36 @@ export function communityFromTree(info: HfModelInfo, tree: HfTreeEntry[]): Commu
     quantInfo[group.quant] = quantEntry(ordered, group.family, group.quant);
     byFamily.set(group.family, quantInfo);
   }
+  if (qwen4StrataTiers.size > 0 && qwen4PleQ4) {
+    const quantInfo = byFamily.get('qwen4') ?? {};
+    for (const tier of ['Compact', 'Balanced', 'Ultra']) {
+      const tierFile = qwen4StrataTiers.get(tier);
+      if (!tierFile || quantInfo[tier]) continue;
+      const ordered = [
+        tierFile,
+        qwen4PleQ4,
+        ...(qwen4MtpStrata ? [qwen4MtpStrata.file] : []),
+        qwen4TokenizerJson ?? OFFICIAL_QWEN4_TOKENIZER_JSON,
+      ];
+      quantInfo[tier] = quantEntry(ordered, 'qwen4', tier);
+    }
+    if (Object.keys(quantInfo).length > 0) byFamily.set('qwen4', quantInfo);
+  }
   const entries: CommunityModel[] = [];
+  const risks: CommunityRisk[] = UNCENSORED_REPO.test(info.id) ? ['unverified', 'noGuardrails'] : ['unverified'];
   for (const [family, quantInfo] of byFamily) {
     const quants = (SETUP_FAMILY_QUANTS[family] ?? []).filter(quant => quantInfo[quant]);
     if (!quants.length) continue;
     const suffix = family === 'qwen' ? '' : `-${family}`;
     const slug = `${slugOf(info.id).slice(0, 48 - suffix.length).replace(/-+$/, '')}${suffix}`;
-    const label = family === 'qwen' ? '' : family === 'unsloth' ? ' · Unsloth UD' : ` · ${family[0]!.toUpperCase()}${family.slice(1)}`;
+    const label = COMMUNITY_FAMILY_LABEL[family] ?? ` · ${family[0]!.toUpperCase()}${family.slice(1)}`;
+    const isQwen4Strata = family === 'qwen4' && quants.every(q => q === 'Compact' || q === 'Balanced' || q === 'Ultra');
+    const chosenMmproj = family === 'qwen4' ? (isQwen4Strata ? qwen4VisionStrata : mmprojFile) : undefined;
+    const images = family === 'qwen4' ? !!chosenMmproj : vision && family !== 'coder';
     entries.push({
-      id: `hf:${info.id}@${family}`, slug, name: `${displayName(info.id)}${label}`, repo: info.id, revision: info.sha, family, kind: 'gsq-rco',
-      images: vision && family !== 'coder', quants, quantInfo, risks: ['unverified', 'noGuardrails'],
+      id: `hf:${info.id}@${family}`, slug, name: displayName(info.id, label), repo: info.id, revision: info.sha, family, kind: 'gsq-rco',
+      images, ...(chosenMmproj ? { mmproj: chosenMmproj } : {}),
+      quants, quantInfo, risks,
       source: 'discovered', downloads: info.downloads, likes: info.likes, updatedAt: info.lastModified,
     });
   }
@@ -334,10 +522,14 @@ export function communityFromTree(info: HfModelInfo, tree: HfTreeEntry[]): Commu
 }
 
 /** Repositories the list already covers (official makers and the built-in entries) are not rediscovered. */
-export const OFFICIAL_REPO_OWNERS = ['ISTA-DASLab', 'ukisai', 'unsloth', 'Qwen', 'nvidia', 'agentionai', 'Maximilian228'];
+export const OFFICIAL_REPO_OWNERS = ['ISTA-DASLab', 'ukisai', 'unsloth', 'Qwen', 'nvidia', 'strata-engine', 'Maximilian228'];
+export const OFFICIAL_REPOS = ['agentionai/Qwen3.8-Flash-Next-Gyro-GGUF'];
 export function isKnownRepo(repo: string): boolean {
   const owner = repo.split('/')[0]!.toLowerCase();
-  return OFFICIAL_REPO_OWNERS.some(item => item.toLowerCase() === owner) || BUILTIN_COMMUNITY_MODELS.some(model => model.repo.toLowerCase() === repo.toLowerCase());
+  const lowerRepo = repo.toLowerCase();
+  return OFFICIAL_REPO_OWNERS.some(item => item.toLowerCase() === owner)
+    || OFFICIAL_REPOS.some(item => item.toLowerCase() === lowerRepo)
+    || BUILTIN_COMMUNITY_MODELS.some(model => model.repo.toLowerCase() === lowerRepo);
 }
 
 /** Built-ins first, then discovered entries by downloads; Mac keeps only qwen/unsloth families. */

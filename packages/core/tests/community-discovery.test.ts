@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { COMMUNITY_CACHE_TTL_MS, discoverCommunityModels, fetchCommunityModels } from '../src/community-discovery';
+import { COMMUNITY_CACHE_KEY, COMMUNITY_CACHE_TTL_MS, COMMUNITY_SEARCHES, discoverCommunityModels, fetchCommunityModels } from '../src/community-discovery';
 import type { CommunityCache } from '../src/community-discovery';
 
 const REV = 'b'.repeat(40);
@@ -41,5 +41,14 @@ describe('community discovery', () => {
     expect(offline).toMatchObject({ state: 'offline', entries: [] });
     const corrupt = await discoverCommunityModels({}, { get: hf(true), load: async () => ({ nonsense: true }) as never, save: async () => {}, now: () => 2 });
     expect(corrupt.state).toBe('offline');
+  });
+  it('searches across all Strata community families using cache key v3 and omits gguf filter for .strata search', async () => {
+    expect(COMMUNITY_CACHE_KEY).toBe('communityDiscoveryV3');
+    expect(COMMUNITY_SEARCHES).toEqual(['Qwen4-35B-A3B', 'Qwen4-35B-A3B-Strata', 'Ornith-1.5-35B-A3B', 'Qwen3.6-35B-A3B', 'GSQ-RCO', 'Qwen3.8-Flash-Next']);
+    const get = hf();
+    await fetchCommunityModels(get);
+    const searches = get.mock.calls.map(c => c[0]).filter(p => p.startsWith('/api/models?'));
+    expect(searches.some(p => p.includes('search=Qwen4-35B-A3B-Strata') && !p.includes('filter=gguf'))).toBe(true);
+    expect(searches.some(p => p.includes('search=Ornith-1.5-35B-A3B') && p.includes('filter=gguf'))).toBe(true);
   });
 });

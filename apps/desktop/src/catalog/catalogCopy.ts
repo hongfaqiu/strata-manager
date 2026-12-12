@@ -37,9 +37,9 @@ export interface CatalogCopy {
 const k = (value: number) => value >= 1e6 ? `${(value / 1e6).toFixed(1)}M` : value >= 1e3 ? `${Math.round(value / 1e3)}k` : String(value);
 
 const zh: CatalogCopy = {
-  scopeOfficial: '官方', scopeCommunity: '社区 · 无审查', scopeLabel: '模型来源',
-  communityBadge: '社区 · 无审查', discoveredBadge: '自动发现', officialBadge: '官方',
-  communityIntro: '第三方发布的去审查版本。默认推荐仍是官方版本；Manager 只校验文件完整（固定提交 + SHA-256），不保证模型行为。',
+  scopeOfficial: '官方', scopeCommunity: '社区模型', scopeLabel: '模型来源',
+  communityBadge: '社区', discoveredBadge: '自动发现', officialBadge: '官方',
+  communityIntro: '社区发布的 Strata 兼容模型（包含微调、量化与去审查版本）。默认推荐仍是官方版本；Manager 只校验文件完整（固定提交 + SHA-256），不保证模型行为。',
   sourceRepo: '来源仓库', risksHeading: '风险提示', revision: '固定提交',
   risk: {
     noGuardrails: '已去除拒答：模型几乎不再拒绝请求，输出内容由你自己负责。',
@@ -92,7 +92,12 @@ const zh: CatalogCopy = {
   controlVectorNote: '分片与官方 ISTA-DASLab 文件逐字节相同，另加一个去拒答控制向量（安装时以 --experimental-speed-projection 传入）。',
   diskTitle: '预计额外占用磁盘',
   diskExtra: (worst, best) => best === worst ? `约 ${worst} GB` : `约 ${best}–${worst} GB`,
-  diskParts: (files, pack, mtp) => `社区版装在独立的数据目录（不动官方安装）：模型文件 ${files} GB + 独立打包 ${pack} GB + MTP 草稿层最多 ${mtp} GB（已有则复用）。`,
+  diskParts: (files, pack, mtp) => {
+    const parts = [`模型文件 ${files} GB`];
+    if (pack > 0) parts.push(`独立打包 ${pack} GB`);
+    if (mtp > 0) parts.push(`MTP 草稿层最多 ${mtp} GB（已有则复用）`);
+    return `社区版装在独立的数据目录（不动官方安装）：${parts.join(' + ')}。`;
+  },
   diskReuse: official => `其中 ${official} GB 与官方分片逐字节相同：本机已下载官方版时，校验 SHA-256 后以硬链接复用，不再下载、也不额外占用（跨磁盘时改为本地复制）。`,
   macUnslothInstaller: 'Mac 暂不可用：上游 Mac 安装器只接受 Qwen3.8-Flash-Next（--family qwen）的 Q2_0 / IQ3_XXS / IQ3_S，Unsloth 的多分片文件目前要用 ./setup.sh 重新打包，应用里无法安装（MAC.md）。',
   macLing32: 'Ling-3.2-Air 在 Mac 暂不可用：Manager 的 Mac 流程目前固定使用 0.1.47 引擎、未接入 shape 引擎（strata-ling32）安装；上游 Metal 引擎建议 ≥120 GiB 统一内存。',
@@ -101,9 +106,9 @@ const zh: CatalogCopy = {
 };
 
 const en: CatalogCopy = {
-  scopeOfficial: 'Official', scopeCommunity: 'Community · uncensored', scopeLabel: 'Model source',
-  communityBadge: 'Community · uncensored', discoveredBadge: 'Discovered', officialBadge: 'Official',
-  communityIntro: 'Uncensored builds published by third parties. The official model stays the default recommendation; Manager only checks file integrity (pinned commit + SHA-256), not model behaviour.',
+  scopeOfficial: 'Official', scopeCommunity: 'Community', scopeLabel: 'Model source',
+  communityBadge: 'Community', discoveredBadge: 'Discovered', officialBadge: 'Official',
+  communityIntro: 'Community-published Strata-compatible models (fine-tunes, quantizations, and uncensored builds). The official model stays the default recommendation; Manager only checks file integrity (pinned commit + SHA-256), not model behaviour.',
   sourceRepo: 'Source repository', risksHeading: 'Risks', revision: 'Pinned commit',
   risk: {
     noGuardrails: 'Refusals removed: the model declines almost nothing; you are responsible for what it writes.',
@@ -156,7 +161,12 @@ const en: CatalogCopy = {
   controlVectorNote: 'The shards are byte-identical to the official ISTA-DASLab files, plus a refusal-direction control vector (passed as --experimental-speed-projection).',
   diskTitle: 'Estimated extra disk',
   diskExtra: (worst, best) => best === worst ? `about ${worst} GB` : `about ${best}–${worst} GB`,
-  diskParts: (files, pack, mtp) => `Community builds go into their own data folder (the official install is untouched): model files ${files} GB + a separate pack ${pack} GB + the MTP draft layer up to ${mtp} GB (reused when present).`,
+  diskParts: (files, pack, mtp) => {
+    const parts = [`model files ${files} GB`];
+    if (pack > 0) parts.push(`a separate pack ${pack} GB`);
+    if (mtp > 0) parts.push(`the MTP draft layer up to ${mtp} GB (reused when present)`);
+    return `Community builds go into their own data folder (the official install is untouched): ${parts.join(' + ')}.`;
+  },
   diskReuse: official => `${official} GB of that is byte-identical to official shards: when the official build is already downloaded, it is reused through a hard link after a SHA-256 check, with no download and no extra disk (a local copy across drives).`,
   macUnslothInstaller: 'Not available on Mac yet: the upstream Mac installer takes only Qwen3.8-Flash-Next (--family qwen) at Q2_0 / IQ3_XXS / IQ3_S; Unsloth’s many-shard files need the ./setup.sh repack for now, so the app cannot install them (MAC.md).',
   macLing32: 'Ling-3.2-Air is not available on Mac in Manager yet: Manager’s Mac flow currently pins engine 0.1.47 and does not install shape engines (strata-ling32); upstream’s Metal engine recommends ≥120 GiB of unified memory.',
