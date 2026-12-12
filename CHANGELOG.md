@@ -5,7 +5,7 @@ Maintain both languages for each version. Move unreleased changes into the actua
 
 ## [Unreleased]
 
-## [0.2.63] - 2026-12-13
+## [0.2.64] - 2026-12-13
 
 ### 中文
 
