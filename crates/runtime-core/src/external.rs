@@ -1096,6 +1096,83 @@ mod platform {
                 std::thread::sleep(std::time::Duration::from_millis(30));
             }
         }
+        fn fixture_python() -> String {
+            if let Some(selected) = std::env::var_os("STRATA_MANAGER_TEST_PYTHON") {
+                return selected.to_string_lossy().into_owned();
+            }
+            crate::output(
+                "py",
+                &["-I", "-S", "-c", "import sys;print(sys.executable)"],
+            )
+            .expect("Python launcher is required for the isolated fixture")
+        }
+        struct WithoutDebugPrivilege;
+        impl WithoutDebugPrivilege {
+            fn enter() -> Self {
+                use windows_sys::Win32::Security::{
+                    AdjustTokenPrivileges, ImpersonateSelf, LookupPrivilegeValueW, RevertToSelf,
+                    SecurityImpersonation, LUID_AND_ATTRIBUTES, SE_DEBUG_NAME,
+                    SE_PRIVILEGE_REMOVED, TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES,
+                };
+                unsafe {
+                    assert_ne!(
+                        ImpersonateSelf(SecurityImpersonation),
+                        0,
+                        "ImpersonateSelf failed: {}",
+                        std::io::Error::last_os_error()
+                    );
+                    let mut token: HANDLE = std::ptr::null_mut();
+                    if OpenThreadToken(
+                        GetCurrentThread(),
+                        TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY,
+                        1,
+                        &mut token,
+                    ) == 0
+                        || token.is_null()
+                    {
+                        let error = std::io::Error::last_os_error();
+                        RevertToSelf();
+                        panic!("OpenThreadToken failed: {error}");
+                    }
+                    let mut luid = std::mem::zeroed();
+                    if LookupPrivilegeValueW(std::ptr::null(), SE_DEBUG_NAME, &mut luid) == 0 {
+                        let error = std::io::Error::last_os_error();
+                        CloseHandle(token);
+                        RevertToSelf();
+                        panic!("LookupPrivilegeValueW(SeDebugPrivilege) failed: {error}");
+                    }
+                    let privileges = TOKEN_PRIVILEGES {
+                        PrivilegeCount: 1,
+                        Privileges: [LUID_AND_ATTRIBUTES {
+                            Luid: luid,
+                            Attributes: SE_PRIVILEGE_REMOVED,
+                        }],
+                    };
+                    let ok = AdjustTokenPrivileges(
+                        token,
+                        0,
+                        &privileges,
+                        0,
+                        std::ptr::null_mut(),
+                        std::ptr::null_mut(),
+                    );
+                    let error = std::io::Error::last_os_error();
+                    CloseHandle(token);
+                    if ok == 0 {
+                        RevertToSelf();
+                        panic!("AdjustTokenPrivileges failed: {error}");
+                    }
+                }
+                Self
+            }
+        }
+        impl Drop for WithoutDebugPrivilege {
+            fn drop(&mut self) {
+                unsafe {
+                    windows_sys::Win32::Security::RevertToSelf();
+                }
+            }
+        }
         #[test]
         fn command_query_uses_a_live_handle_and_preserves_unicode_arguments() {
             let handle = unsafe {
@@ -1847,11 +1924,7 @@ while time.monotonic()<deadline:
                     }
                 }
             }
-            let python = crate::output(
-                "py",
-                &["-I", "-S", "-c", "import sys;print(sys.executable)"],
-            )
-            .expect("Python launcher is required for the isolated fixture");
+            let python = fixture_python();
             let temp = tempfile::tempdir().unwrap();
             std::fs::create_dir(temp.path().join("serve")).unwrap();
             let config = temp.path().join("strata.json");
@@ -1919,15 +1992,16 @@ while time.monotonic()<deadline:
             };
             let exiting_handle = open_stop(exiting_pid);
             let staying_handle = open_stop(staying_pid);
+            let mut unrelated = Command::new(&python);
+            unrelated.args(["-c", "import time;time.sleep(90)"]);
+            crate::processes::hidden(&mut unrelated);
+            let mut unrelated = Fixture(unrelated.spawn().unwrap());
+            let _without_debug = WithoutDebugPrivilege::enter();
             for pid in [server.0.id(), exiting_pid, staying_pid] {
                 let denied = unsafe { OpenProcess(JOB_PROCESS_ACCESS, 0, pid) };
                 assert!(denied.is_null());
                 assert_eq!(unsafe { GetLastError() }, ERROR_ACCESS_DENIED);
             }
-            let mut unrelated = Command::new(&python);
-            unrelated.args(["-c", "import time;time.sleep(90)"]);
-            crate::processes::hidden(&mut unrelated);
-            let mut unrelated = Fixture(unrelated.spawn().unwrap());
             let profile = ServiceProfile {
                 id: "restricted-quota-fixture".into(),
                 name: "fixture".into(),
@@ -1983,11 +2057,7 @@ while time.monotonic()<deadline:
         }
         #[test]
         fn stop_verified_tree_refuses_cleanly_when_terminate_access_is_also_denied() {
-            let python = crate::output(
-                "py",
-                &["-I", "-S", "-c", "import sys;print(sys.executable)"],
-            )
-            .expect("Python launcher is required for the isolated fixture");
+            let python = fixture_python();
             let temp = tempfile::tempdir().unwrap();
             std::fs::create_dir(temp.path().join("serve")).unwrap();
             let config = temp.path().join("strata.json");
@@ -2023,6 +2093,15 @@ time.sleep(90)
             crate::processes::hidden(&mut command);
             let mut server = Fixture(command.spawn().unwrap());
             wait_for(&temp.path().join("ready"));
+            let _without_debug = WithoutDebugPrivilege::enter();
+            let denied = unsafe { OpenProcess(STOP_PROCESS_ACCESS, 0, server.0.id()) };
+            if !denied.is_null() {
+                unsafe {
+                    CloseHandle(denied);
+                }
+                panic!("STOP_PROCESS_ACCESS unexpectedly succeeded despite restricted DACL");
+            }
+            assert_eq!(unsafe { GetLastError() }, ERROR_ACCESS_DENIED);
             let profile = ServiceProfile {
                 id: "restricted-terminate-fixture".into(),
                 name: "fixture".into(),
