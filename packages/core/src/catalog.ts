@@ -7,7 +7,7 @@ export const UPSTREAM_REVISION = 'c3b3f5035506f3e966f1b4b7b188aeaabae92f1d';
 export type CatalogFamily = 'qwen' | 'swift' | 'coder' | 'unsloth' | 'qwen36' | 'deepseek41' | 'nvfp4' | 'qwen4' | 'ling32';
 export type CatalogQuantBackend = 'nvidia' | 'amd';
 /** Official catalog families currently marked experimental in Manager (shown on older Strata releases with an update gate and badge). */
-export const EXPERIMENTAL_CATALOG_FAMILIES: readonly CatalogFamily[] = ['qwen4', 'ling32'];
+export const EXPERIMENTAL_CATALOG_FAMILIES: readonly CatalogFamily[] = [];
 export const isExperimentalCatalogFamily = (family: string): boolean =>
   (EXPERIMENTAL_CATALOG_FAMILIES as readonly string[]).includes(family);
 export interface CatalogQuantInfo {
@@ -159,7 +159,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
     quantInfo: {
       Compact: {
         // (11_489_329_152 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 24.278; ceil((11_489_329_152 + 11_520_226_288) / 1e9) = 24
-        downloadGB: 24.28, ramGB: 24, experimental: true, minEngine: '0.1.74',
+        downloadGB: 24.28, ramGB: 24, minEngine: '0.1.74',
         qualityNote: {
           zh: 'Strata 官方 .strata 最小档（11.49 GB + 配套 PLE Q4 / MTP / Vision)，上游三档中最小；Intel Arc 目前只能用 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
           en: 'Smallest official .strata build (11.49 GB + PLE Q4 / MTP / Vision), the smallest of upstream\'s three tiers; Intel Arc currently only runs the Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
@@ -167,7 +167,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
       },
       Balanced: {
         // (22_636_199_936 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 35.425; ceil((22_636_199_936 + 11_520_226_288) / 1e9) = 35
-        downloadGB: 35.42, ramGB: 35, experimental: true, minEngine: '0.1.74',
+        downloadGB: 35.42, ramGB: 35, minEngine: '0.1.74',
         qualityNote: {
           zh: 'Strata 官方 .strata 中档（22.64 GB + 配套 PLE Q4 / MTP / Vision)，上游三档中的中档；Intel Arc 目前只能用 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
           en: 'Middle official .strata build (22.64 GB + PLE Q4 / MTP / Vision), the middle of upstream\'s three tiers; Intel Arc currently only runs the Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
@@ -175,7 +175,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
       },
       Ultra: {
         // (28_078_309_376 + 11_520_226_288 + 375_226_368 + 893_190_144) / 1e9 = 40.867; ceil((28_078_309_376 + 11_520_226_288) / 1e9) = 40
-        downloadGB: 40.87, ramGB: 40, experimental: true, minEngine: '0.1.74',
+        downloadGB: 40.87, ramGB: 40, minEngine: '0.1.74',
         qualityNote: {
           zh: 'Strata 官方 .strata 最高质量档（28.08 GB + 配套 PLE Q4 / MTP / Vision)，上游三档中的最高质量档；Intel Arc 目前只能用 Unsloth UD GGUF。来源：strata_control/qwen4_family.py。',
           en: 'Highest-quality official .strata build (28.08 GB + PLE Q4 / MTP / Vision), the highest-quality of upstream\'s three tiers; Intel Arc currently only runs the Unsloth UD GGUF builds. Source: strata_control/qwen4_family.py.',
@@ -183,7 +183,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
       },
       'UD-Q4_K_XL': {
         // (24_719_106_144 + 11_520_258_240 + 902_822_144) / 1e9 = 37.142; ceil((24_719_106_144 + 11_520_258_240) / 1e9) = 37; extra_gb = 27.0
-        downloadGB: 37.14, ramGB: 37, extraDiskGB: 27.0, experimental: true,
+        downloadGB: 37.14, ramGB: 37, extraDiskGB: 27.0,
         qualityNote: {
           zh: 'Unsloth 默认动态量化 GGUF（24.72 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），安装时另写约 27 GB（trunk view + iq_pack + MTP 运行时）；Intel Arc 目前只能用 UD GGUF 档。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
           en: 'Default Unsloth dynamic GGUF (24.72 GB + shared PLE 11.52 GB + mmproj 0.90 GB); install writes ~27 GB extra (trunk view + iq_pack + MTP runtime). Intel Arc currently only runs the UD GGUF builds. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
@@ -191,7 +191,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
       },
       'UD-IQ4_XS': {
         // (20_516_282_464 + 11_520_258_240 + 902_822_144) / 1e9 = 32.939; ceil((20_516_282_464 + 11_520_258_240) / 1e9) = 33; extra_gb = 23.0
-        downloadGB: 32.94, ramGB: 33, extraDiskGB: 23.0, experimental: true,
+        downloadGB: 32.94, ramGB: 33, extraDiskGB: 23.0,
         qualityNote: {
           zh: 'Unsloth 动态量化 GGUF（20.52 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），更快、可完整放入 24 GB 显卡，安装时另写约 23 GB；Intel Arc 目前只能用 UD GGUF 档。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
           en: 'Unsloth dynamic GGUF (20.52 GB + shared PLE 11.52 GB + mmproj 0.90 GB), faster and fits fully on a 24 GB GPU; install writes ~23 GB extra. Intel Arc currently only runs the UD GGUF builds. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
@@ -199,7 +199,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
       },
       'UD-IQ3_XXS': {
         // (17_214_963_808 + 11_520_258_240 + 902_822_144) / 1e9 = 29.638; ceil((17_214_963_808 + 11_520_258_240) / 1e9) = 29; extra_gb = 19.5
-        downloadGB: 29.64, ramGB: 29, extraDiskGB: 19.5, experimental: true,
+        downloadGB: 29.64, ramGB: 29, extraDiskGB: 19.5,
         qualityNote: {
           zh: 'Unsloth 最小动态量化 GGUF（17.21 GB + 共用 PLE 11.52 GB + mmproj 0.90 GB），面向 12–16 GB 显卡，安装时另写约 19.5 GB；Intel Arc 目前只能用 UD GGUF 档。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
           en: 'Smallest Unsloth dynamic GGUF (17.21 GB + shared PLE 11.52 GB + mmproj 0.90 GB), for 12–16 GB GPUs; install writes ~19.5 GB extra. Intel Arc currently only runs the UD GGUF builds. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
@@ -210,7 +210,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
         // shard1: Qwen4-35B-A3B-GSQ-RCO-IQ2_S-00001-of-00002.gguf (13_386_391_840 B, sha256 d7d93422aa6c6dc9b98aec2e641f4d623c01345e51a7252056694c794e09af11)
         // (13_386_391_840 + 21_760_487_616 + 902_822_144) / 1e9 = 36.0497016 -> 36.05; ceil((13_386_391_840 + 21_760_487_616) / 1e9) = 36
         // extra_gb = 15.5; vram_min_gib = 14.0; upstream run_env STRATA_SPEC_COST=1 (written by upstream setup, not Manager)
-        downloadGB: 36.05, ramGB: 36, extraDiskGB: 15.5, experimental: true, minEngine: '0.1.76', minRelease: '0.2.29', backends: ['nvidia', 'amd'],
+        downloadGB: 36.05, ramGB: 36, extraDiskGB: 15.5, minEngine: '0.1.76', minRelease: '0.2.29', backends: ['nvidia', 'amd'],
         qualityNote: {
           zh: 'ISTA-DASLab 的 GSQ-RCO GGUF，2.75 bits/权重，文件内自带草稿层（MTP）；下载 36.05 GB = 主文件 13.39 GB + 共用 PLE 表 21.76 GB + mmproj 0.90 GB；安装时另写约 15.5 GB；完整放入显存约需 14 GB 显存；仅 NVIDIA / AMD；需要 strata-q4-lite 0.1.76 与 Strata 0.2.29；上游标注为社区支持。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
           en: 'ISTA-DASLab GSQ-RCO GGUF, 2.75 bits/weight, with built-in draft layer (MTP); 36.05 GB download = 13.39 GB primary file + 21.76 GB shared PLE table + 0.90 GB mmproj; install writes ~15.5 GB extra; ~14 GB VRAM to hold the trunk on GPU; NVIDIA / AMD only; requires strata-q4-lite 0.1.76 and Strata 0.2.29; marked community-supported upstream. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
@@ -221,7 +221,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
         // shard1: Qwen4-35B-A3B-GSQ-RCO-IQ3_XXS-00001-of-00002.gguf (15_537_914_144 B, sha256 6c9edd5ee7913f23bb57160408b0f9c7acf9d92354b84dcaba7bdbc0a0e5b033)
         // (15_537_914_144 + 21_760_487_616 + 902_822_144) / 1e9 = 38.201223904 -> 38.20; ceil((15_537_914_144 + 21_760_487_616) / 1e9) = 38
         // extra_gb = 17.5; vram_min_gib = 16.0; no upstream run_env
-        downloadGB: 38.2, ramGB: 38, extraDiskGB: 17.5, experimental: true, minEngine: '0.1.76', minRelease: '0.2.29', backends: ['nvidia', 'amd'],
+        downloadGB: 38.2, ramGB: 38, extraDiskGB: 17.5, minEngine: '0.1.76', minRelease: '0.2.29', backends: ['nvidia', 'amd'],
         qualityNote: {
           zh: 'ISTA-DASLab 的 GSQ-RCO GGUF，3.25 bits/权重，文件内自带草稿层（MTP）；下载 38.20 GB = 主文件 15.54 GB + 共用 PLE 表 21.76 GB + mmproj 0.90 GB；安装时另写约 17.5 GB；完整放入显存约需 16 GB 显存；仅 NVIDIA / AMD；需要 strata-q4-lite 0.1.76 与 Strata 0.2.29；上游标注为社区支持。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
           en: 'ISTA-DASLab GSQ-RCO GGUF, 3.25 bits/weight, with built-in draft layer (MTP); 38.20 GB download = 15.54 GB primary file + 21.76 GB shared PLE table + 0.90 GB mmproj; install writes ~17.5 GB extra; ~16 GB VRAM to hold the trunk on GPU; NVIDIA / AMD only; requires strata-q4-lite 0.1.76 and Strata 0.2.29; marked community-supported upstream. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
@@ -232,7 +232,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
         // shard1: Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf (16_613_949_728 B, sha256 4177fa7433d4f4d98a079d2520ae85316151ed883b2a2f2fd1ab05d18c2d73c6)
         // (16_613_949_728 + 21_760_487_616 + 902_822_144) / 1e9 = 39.277259488 -> 39.28; ceil((16_613_949_728 + 21_760_487_616) / 1e9) = 39
         // extra_gb = 19.5 (upstream estimate scaled from IQ3_XXS); vram_min_gib = 18.0 (upstream estimate); upstream run_env STRATA_SPEC_COST=1 (written by upstream setup, not Manager)
-        downloadGB: 39.28, ramGB: 39, extraDiskGB: 19.5, experimental: true, minEngine: '0.1.76', minRelease: '0.2.29', backends: ['nvidia', 'amd'],
+        downloadGB: 39.28, ramGB: 39, extraDiskGB: 19.5, minEngine: '0.1.76', minRelease: '0.2.29', backends: ['nvidia', 'amd'],
         qualityNote: {
           zh: 'ISTA-DASLab 的 GSQ-RCO GGUF，3.50 bits/权重，文件内自带草稿层（MTP）；下载 39.28 GB = 主文件 16.61 GB + 共用 PLE 表 21.76 GB + mmproj 0.90 GB；安装时另写约 19.5 GB（上游估算）；完整放入显存约需 18 GB 显存（上游估算）；仅 NVIDIA / AMD；需要 strata-q4-lite 0.1.76 与 Strata 0.2.29；上游标注为社区支持。来源：strata_control/qwen4_family.py GGUF_QUANTS。',
           en: 'ISTA-DASLab GSQ-RCO GGUF, 3.50 bits/weight, with built-in draft layer (MTP); 39.28 GB download = 16.61 GB primary file + 21.76 GB shared PLE table + 0.90 GB mmproj; install writes ~19.5 GB extra (upstream estimate); ~18 GB VRAM to hold the trunk on GPU (upstream estimate); NVIDIA / AMD only; requires strata-q4-lite 0.1.76 and Strata 0.2.29; marked community-supported upstream. Source: strata_control/qwen4_family.py GGUF_QUANTS.',
@@ -253,7 +253,7 @@ export const MODEL_CATALOG: CatalogModel[] = [
     quantInfo: {
       'SQ-96': {
         // (86_845_456_384 + 990_724_096) / 1e9 = 87.83618048 -> 87.84; ramGB = 16 from upstream setup.py LING32_FAMILIES models.SQ-96.ram_gb
-        downloadGB: 87.84, ramGB: 16, experimental: true,
+        downloadGB: 87.84, ramGB: 16,
         qualityNote: {
           zh: 'Strata 官方 .strata（86.85 GB + 配套 MTP 0.99 GB，104B 总参数 / 7.4B 激活）；放不进显存/内存的部分会放进 RAM 或从 SSD 读取，速度会慢。来源：strata_control/ling32_family.py。',
           en: 'Official .strata build (86.85 GB + companion MTP 0.99 GB, 104B total / 7.4B active); whatever does not fit in VRAM/memory spills to RAM or streams from SSD, which is slower. Source: strata_control/ling32_family.py.',

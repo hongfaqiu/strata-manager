@@ -38,14 +38,14 @@ describe('qwen4 catalog', () => {
     expect(model.images).toBe(false);
 
     // .strata builds: model + PLE Q4 (11.52 GB) + MTP (0.375 GB) + Vision (0.893 GB)
-    expect(model.quantInfo.Compact).toMatchObject({ downloadGB: 24.28, ramGB: 24, experimental: true, minEngine: '0.1.74' });
-    expect(model.quantInfo.Balanced).toMatchObject({ downloadGB: 35.42, ramGB: 35, experimental: true, minEngine: '0.1.74' });
-    expect(model.quantInfo.Ultra).toMatchObject({ downloadGB: 40.87, ramGB: 40, experimental: true, minEngine: '0.1.74' });
+    expect(model.quantInfo.Compact).toMatchObject({ downloadGB: 24.28, ramGB: 24, minEngine: '0.1.74' });
+    expect(model.quantInfo.Balanced).toMatchObject({ downloadGB: 35.42, ramGB: 35, minEngine: '0.1.74' });
+    expect(model.quantInfo.Ultra).toMatchObject({ downloadGB: 40.87, ramGB: 40, minEngine: '0.1.74' });
 
     // Unsloth GGUF builds: shard1 + shard2 PLE IQ4_NL (11.52 GB) + mmproj (0.90 GB), plus extraDiskGB
-    expect(model.quantInfo['UD-Q4_K_XL']).toMatchObject({ downloadGB: 37.14, ramGB: 37, extraDiskGB: 27.0, experimental: true });
-    expect(model.quantInfo['UD-IQ4_XS']).toMatchObject({ downloadGB: 32.94, ramGB: 33, extraDiskGB: 23.0, experimental: true });
-    expect(model.quantInfo['UD-IQ3_XXS']).toMatchObject({ downloadGB: 29.64, ramGB: 29, extraDiskGB: 19.5, experimental: true });
+    expect(model.quantInfo['UD-Q4_K_XL']).toMatchObject({ downloadGB: 37.14, ramGB: 37, extraDiskGB: 27.0 });
+    expect(model.quantInfo['UD-IQ4_XS']).toMatchObject({ downloadGB: 32.94, ramGB: 33, extraDiskGB: 23.0 });
+    expect(model.quantInfo['UD-IQ3_XXS']).toMatchObject({ downloadGB: 29.64, ramGB: 29, extraDiskGB: 19.5 });
 
     // ISTA-DASLab GSQ-RCO GGUF builds (Strata 0.2.29 / engine 0.1.76, NVIDIA + AMD only):
     // shard1 + shared PLE Q8_0 shard2 (21_760_487_616 B) + mmproj-BF16.gguf (902_822_144 B)
@@ -53,7 +53,6 @@ describe('qwen4 catalog', () => {
       downloadGB: 36.05,
       ramGB: 36,
       extraDiskGB: 15.5,
-      experimental: true,
       minEngine: '0.1.76',
       minRelease: '0.2.29',
       backends: ['nvidia', 'amd'],
@@ -62,7 +61,6 @@ describe('qwen4 catalog', () => {
       downloadGB: 38.2,
       ramGB: 38,
       extraDiskGB: 17.5,
-      experimental: true,
       minEngine: '0.1.76',
       minRelease: '0.2.29',
       backends: ['nvidia', 'amd'],
@@ -71,7 +69,6 @@ describe('qwen4 catalog', () => {
       downloadGB: 39.28,
       ramGB: 39,
       extraDiskGB: 19.5,
-      experimental: true,
       minEngine: '0.1.76',
       minRelease: '0.2.29',
       backends: ['nvidia', 'amd'],
@@ -80,6 +77,7 @@ describe('qwen4 catalog', () => {
     for (const quant of model.quants) {
       expect(isCatalogCombination('qwen4', quant)).toBe(true);
       expect(setupSupports('qwen4', quant)).toBe(true);
+      expect(model.quantInfo[quant]?.experimental).toBeUndefined();
       expect(model.quantInfo[quant]?.qualityNote?.zh).toBeTruthy();
       expect(model.quantInfo[quant]?.qualityNote?.en).toBeTruthy();
       expect(model.quantInfo[quant]?.qualityNote?.en).not.toMatch(/[\u4e00-\u9fff]/);

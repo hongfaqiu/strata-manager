@@ -7,6 +7,7 @@ const page = read('./ModelDownloadPage.tsx');
 const card = read('./DownloadedModelsCard.tsx');
 const helpers = read('./downloadedModels.ts');
 const live = read('./catalogLive.ts');
+const communityDetail = read('./CommunityModelDetail.tsx');
 const panel = read('./ExistingModelPanel.tsx');
 const manager = read('./ServiceManagerPage.tsx');
 const app = read('../App.tsx');
@@ -46,10 +47,13 @@ test('使用已有模型 sits beside 在线下载 instead of in a collapsed sect
   assert.match(card, /online: 'Download online'[^\n]*existing: 'Use an existing model'/);
   assert.match(card, /role="tablist"/);
   assert.match(page, /data-testid="existing-model-shortcut" onClick=\{\(\) => useExisting\(\)\}/);
-  // 导入配置, the compatibility check and the Orca import stay.
+  // 导入配置, the compatibility check and inline Orca import inside CommunityModelDetail stay.
   assert.match(page, /text\('导入配置', 'Import configuration'\)/);
   assert.match(page, /<ModelInspectPanel /);
-  assert.match(page, /data-testid="orca-import-section"/);
+  assert.doesNotMatch(page, /<details[^>]*data-testid="orca-import-section"/);
+  assert.match(page, /onOrcaImport=\{onOrcaImport\}/);
+  assert.match(communityDetail, /data-testid="orca-import-section"/);
+  assert.match(communityDetail, /<OrcaImportPanel /);
   assert.match(page, /text\('下载并准备', 'Download and prepare'\)/);
 });
 

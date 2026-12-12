@@ -42,14 +42,14 @@ export function DownloadedModelsCard({ language, models, disabled, disabledReaso
   </section>;
 }
 
-/** 在线下载 | 使用已有模型: two equal cards instead of a collapsed section. */
+/** 在线下载 | 使用已有模型: compact segmented tab switcher. */
 export function ModelSourceChoice({ language, value, foundCount, onChange }: { language: AppLanguage; value: 'online' | 'existing'; foundCount: number; onChange: (value: 'online' | 'existing') => void }) {
   const t = onboardCopy(language);
-  const card = (id: 'online' | 'existing', icon: ReactNode, title: string, hint: string, badge?: number) => <button type="button" role="tab" aria-selected={value === id} className={`model-source-card${value === id ? ' is-selected' : ''}`} data-testid={`model-source-${id}`} onClick={() => onChange(id)}>
-    <span className="model-source-icon" aria-hidden="true">{icon}</span><span className="model-source-text"><strong>{title}</strong><small>{hint}</small></span>{badge ? <b className="model-source-badge">{badge}</b> : null}
+  const tab = (id: 'online' | 'existing', icon: ReactNode, title: string, hint: string, badge?: number) => <button type="button" role="tab" aria-selected={value === id} title={hint} className={`model-source-card${value === id ? ' is-selected' : ''}`} data-testid={`model-source-${id}`} onClick={() => onChange(id)}>
+    <span className="model-source-icon" aria-hidden="true">{icon}</span><span className="model-source-text"><strong>{title}</strong></span>{badge ? <b className="model-source-badge">{badge}</b> : null}
   </button>;
   return <div className="model-source-choice" role="tablist" aria-label={t.sourceLabel} data-testid="model-source-choice">
-    {card('online', <CloudDownload size={22}/>, t.online, t.onlineHint)}
-    {card('existing', <HardDrive size={22}/>, t.existing, t.existingHint, foundCount)}
+    {tab('online', <CloudDownload size={16}/>, t.online, t.onlineHint)}
+    {tab('existing', <HardDrive size={16}/>, t.existing, t.existingHint, foundCount)}
   </div>;
 }

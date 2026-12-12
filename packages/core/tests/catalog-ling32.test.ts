@@ -37,8 +37,8 @@ describe('ling32 catalog', () => {
     expect(model.quantInfo['SQ-96']).toMatchObject({
       downloadGB: 87.84,
       ramGB: 16,
-      experimental: true,
     });
+    expect(model.quantInfo['SQ-96']?.experimental).toBeUndefined();
     expect(model.quantInfo['SQ-96']?.extraDiskGB).toBeUndefined();
     expect(model.quantInfo['SQ-96']?.qualityNote?.zh).toBeTruthy();
     expect(model.quantInfo['SQ-96']?.qualityNote?.en).toBeTruthy();
@@ -49,10 +49,10 @@ describe('ling32 catalog', () => {
     expect(isCatalogCombination('ling32', 'Compact')).toBe(false);
     expect(setupSupports('ling32', 'Compact')).toBe(false);
 
-    expect(EXPERIMENTAL_CATALOG_FAMILIES).toContain('qwen4');
-    expect(EXPERIMENTAL_CATALOG_FAMILIES).toContain('ling32');
-    expect(isExperimentalCatalogFamily('ling32')).toBe(true);
-    expect(isExperimentalCatalogFamily('qwen4')).toBe(true);
+    expect(EXPERIMENTAL_CATALOG_FAMILIES).not.toContain('qwen4');
+    expect(EXPERIMENTAL_CATALOG_FAMILIES).not.toContain('ling32');
+    expect(isExperimentalCatalogFamily('ling32')).toBe(false);
+    expect(isExperimentalCatalogFamily('qwen4')).toBe(false);
     expect(isExperimentalCatalogFamily('qwen')).toBe(false);
   });
 
