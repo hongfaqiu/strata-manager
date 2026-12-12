@@ -411,7 +411,7 @@ mod platform {
             }
         }
     }
-    pub(crate) fn identity(handle: HANDLE) -> Result<(u64, PathBuf), String> {
+    pub(crate) fn creation_time(handle: HANDLE) -> Result<u64, String> {
         unsafe {
             let mut created: FILETIME = std::mem::zeroed();
             let mut exit = created;
@@ -420,13 +420,19 @@ mod platform {
             if GetProcessTimes(handle, &mut created, &mut exit, &mut kernel, &mut user) == 0 {
                 return Err("无法确认进程创建时间".into());
             }
+            Ok(((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64)
+        }
+    }
+    pub(crate) fn identity(handle: HANDLE) -> Result<(u64, PathBuf), String> {
+        unsafe {
+            let created = creation_time(handle)?;
             let mut image = vec![0u16; 32768];
             let mut length = image.len() as u32;
             if QueryFullProcessImageNameW(handle, 0, image.as_mut_ptr(), &mut length) == 0 {
                 return Err("无法确认进程可执行文件".into());
             }
             Ok((
-                ((created.dwHighDateTime as u64) << 32) | created.dwLowDateTime as u64,
+                created,
                 PathBuf::from(
                     String::from_utf16(&image[..length as usize])
                         .map_err(|_| "进程路径Unicode无效")?,
@@ -863,6 +869,11 @@ mod platform {
                         };
                         let (handle, can_assign_job) = match open_stoppable(pid) {
                             Ok(value) => value,
+                            Err(error)
+                                if error.raw_os_error() == Some(ERROR_INVALID_PARAMETER as i32) =>
+                            {
+                                continue;
+                            }
                             Err(error) => {
                                 return Err(format!(
                                     "实例子进程身份/权限不可确认，未停止任何进程（PID {pid}，父 PID {parent}，根 PID {}）：{error}",
@@ -873,6 +884,16 @@ mod platform {
                         let (created, image) = match identity(handle) {
                             Ok(value) => value,
                             Err(error) => {
+                                // Windows closes image paths during process rundown; skip already-exited children.
+                                if WaitForSingleObject(handle, 200) == WAIT_OBJECT_0 {
+                                    if let Ok(created) = creation_time(handle) {
+                                        if created >= parent_created {
+                                            parents.insert(pid, created);
+                                        }
+                                    }
+                                    CloseHandle(handle);
+                                    continue;
+                                }
                                 CloseHandle(handle);
                                 return Err(error);
                             }
@@ -951,10 +972,16 @@ mod platform {
                 }
                 root.revalidate_with_launcher(profile, self.launcher.as_deref())?;
                 for entry in &tree {
-                    if identity(entry.process.handle)?
-                        != (entry.process.created, entry.process.image.clone())
-                    {
-                        return Err("子树进程身份已变化，未停止任何进程".into());
+                    if WaitForSingleObject(entry.process.handle, 0) == WAIT_OBJECT_0 {
+                        continue;
+                    }
+                    match identity(entry.process.handle) {
+                        Ok(current)
+                            if current == (entry.process.created, entry.process.image.clone()) => {}
+                        Ok(_) => return Err("子树进程身份已变化，未停止任何进程".into()),
+                        Err(_)
+                            if WaitForSingleObject(entry.process.handle, 200) == WAIT_OBJECT_0 => {}
+                        Err(error) => return Err(error),
                     }
                 }
                 self.revalidate(profile)?;
@@ -1030,7 +1057,7 @@ mod platform {
                                     ));
                                 }
                             };
-                            let (created, image) = match identity(handle) {
+                            let created = match creation_time(handle) {
                                 Ok(value) => value,
                                 Err(error) => {
                                     CloseHandle(handle);
@@ -1040,7 +1067,7 @@ mod platform {
                             let child = VerifiedExternal {
                                 pid,
                                 created,
-                                image,
+                                image: PathBuf::new(),
                                 command: String::new(),
                                 handle,
                                 launcher: None,
@@ -1964,6 +1991,10 @@ while time.monotonic()<deadline:
         late=subprocess.Popen([sys.executable,'-c','import time;time.sleep(90)'],creationflags=0x08000000)
         restrict(int(late._handle))
         pathlib.Path('late.pid').write_text(str(late.pid))
+        late_exited=subprocess.Popen([sys.executable,'-c','pass'],creationflags=0x08000000)
+        restrict(int(late_exited._handle))
+        late_exited.wait()
+        pathlib.Path('late-exited.pid').write_text(str(late_exited.pid))
     time.sleep(0.01)
 "#,
             )
@@ -2026,16 +2057,24 @@ while time.monotonic()<deadline:
             );
             assert!(unrelated.0.try_wait().unwrap().is_none());
             let mut late_cleanup: Option<Cleanup> = None;
+            let mut late_exited_cleanup: Option<Cleanup> = None;
             candidate
                 .stop_verified_tree(&profile, || {
                     std::fs::write(temp.path().join("unload"), b"unload").unwrap();
                     std::fs::write(temp.path().join("spawn_late"), b"late").unwrap();
                     wait_for(&temp.path().join("late.pid"));
+                    wait_for(&temp.path().join("late-exited.pid"));
                     let late_pid: u32 = std::fs::read_to_string(temp.path().join("late.pid"))
                         .unwrap()
                         .parse()
                         .unwrap();
+                    let late_exited_pid: u32 =
+                        std::fs::read_to_string(temp.path().join("late-exited.pid"))
+                            .unwrap()
+                            .parse()
+                            .unwrap();
                     late_cleanup = Some(open_stop(late_pid));
+                    late_exited_cleanup = Some(open_stop(late_exited_pid));
                     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
                     while unsafe { WaitForSingleObject(exiting_handle.0, 0) } == WAIT_TIMEOUT {
                         assert!(
@@ -2048,8 +2087,14 @@ while time.monotonic()<deadline:
                 })
                 .unwrap();
             let late_handle = late_cleanup.as_ref().unwrap();
+            let late_exited_handle = late_exited_cleanup.as_ref().unwrap();
             assert!(server.0.try_wait().unwrap().is_some());
-            for process in [exiting_handle.0, staying_handle.0, late_handle.0] {
+            for process in [
+                exiting_handle.0,
+                staying_handle.0,
+                late_handle.0,
+                late_exited_handle.0,
+            ] {
                 assert_eq!(unsafe { WaitForSingleObject(process, 5000) }, WAIT_OBJECT_0);
             }
             assert!(!port_accepting(&profile).unwrap());
