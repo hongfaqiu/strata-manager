@@ -54,7 +54,7 @@ function confirmedHealth(value: unknown): ConfirmedHealth | undefined {
 function observerProfile(candidate: core.LocalCandidate): core.ServiceProfile {
   return {
     id: `running-${candidate.id}`, name: candidate.name,
-    baseUrl: `http://127.0.0.1:${candidate.detectedPort}`,
+    baseUrl: candidate.detectedBaseUrl || `http://127.0.0.1:${candidate.detectedPort}`,
     installDir: candidate.installDir, pythonPath: candidate.pythonPath,
     configPath: candidate.configPath, managed: false,
   };

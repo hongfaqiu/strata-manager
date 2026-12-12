@@ -2223,18 +2223,23 @@ impl RuntimeState {
                 None
             };
             let secret = http::key(&startup_profile.id)?;
-            if let Some(instance) = external::detect(&original)? {
+            let external_candidates = external_candidates_for_profile(
+                &startup_profile,
+                Some(&plan.profile),
+                Some(&original),
+            );
+            if let Some((matched, instance)) = detect_external_candidates(&external_candidates)? {
                 // Import is the single migration boundary. A running original
                 // installation is stopped only after the exact existing process,
                 // listener and idle state have been revalidated repeatedly.
-                tokio::runtime::Handle::current().block_on(inspect_idle_http(&state, &original))?;
-                instance.stop_verified_tree(&original, || {
+                tokio::runtime::Handle::current().block_on(inspect_idle_http(&state, &matched))?;
+                instance.stop_verified_tree(&matched, || {
                     tokio::runtime::Handle::current().block_on(async {
-                        inspect_idle_http(&state, &original).await?;
-                        instance.revalidate(&original)?;
+                        inspect_idle_http(&state, &matched).await?;
+                        instance.revalidate(&matched)?;
                         let result = http::strata_request(
                             &state,
-                            original.clone(),
+                            matched.clone(),
                             "/unload".into(),
                             "POST".into(),
                             Some(json!({})),
@@ -2246,7 +2251,7 @@ impl RuntimeState {
                         ) {
                             return Err("迁移时无法确认安全卸载，保留原进程".into());
                         }
-                        inspect_idle_http(&state, &original).await
+                        inspect_idle_http(&state, &matched).await
                     })
                 })?;
                 processes::log(
@@ -2255,7 +2260,9 @@ impl RuntimeState {
                     "info",
                     "已有安装核验并安全迁移到独立后台；原配置和启动脚本保留",
                 );
-            } else if discovery::has_running_installation(Path::new(&original.install_dir))? {
+            } else if discovery::has_running_installation(&plan.root)?
+                || discovery::has_running_installation(Path::new(&original.install_dir))?
+            {
                 return Err(
                     "同一 Strata 目录有其他配置的实例正在运行；保留已有实例，未启动第二个模型"
                         .into(),
@@ -3405,20 +3412,20 @@ async fn service_status(
     if profile.id != profile_id {
         return Err("profileId 与档案不一致".into());
     }
-    let observed = state
+    let original = state
         .original_profiles()?
         .into_iter()
-        .find(|original| original.id == profile_id)
-        .unwrap_or_else(|| profile.clone());
-    tokio::task::spawn_blocking(move || match external::detect(&observed) {
-        Ok(Some(instance)) => {
+        .find(|original| original.id == profile_id);
+    let candidates = external_candidates_for_profile(&profile, None, original.as_ref());
+    tokio::task::spawn_blocking(move || match detect_external_candidates(&candidates) {
+        Ok(Some((matched, instance))) => {
             let reason = if !profile.managed {
                 Err("请先将档案设为本地受管，并填写运行环境/Python/配置路径".into())
             } else {
                 assert_stopped(&state, &profile).and_then(|_| {
                     prepare_startup(&profile, &state.processes, &state.tasks)?;
                     http::key(&profile.id)?;
-                    tokio::runtime::Handle::current().block_on(inspect_idle_http(&state, &observed))
+                    tokio::runtime::Handle::current().block_on(inspect_idle_http(&state, &matched))
                 })
             };
             Ok(ProcessStatus {
@@ -3437,8 +3444,24 @@ async fn service_status(
             ..ProcessStatus::default()
         }),
         Err(reason) => {
-            let running = external::port_accepting(&observed)
-                .map_err(|error| format!("{reason}; {error}"))?;
+            let mut running = false;
+            let mut port_error = None;
+            for candidate in &candidates {
+                match external::port_accepting(candidate) {
+                    Ok(true) => {
+                        running = true;
+                        break;
+                    }
+                    Ok(false) => {}
+                    Err(error) if port_error.is_none() => port_error = Some(error),
+                    Err(_) => {}
+                }
+            }
+            if !running {
+                if let Some(error) = port_error {
+                    return Err(format!("{reason}; {error}"));
+                }
+            }
             Ok(ProcessStatus {
                 running,
                 owned: false,
@@ -3541,6 +3564,77 @@ fn prepare_owned_restart(
     Ok(plan)
 }
 
+fn endpoint_variant(profile: &ServiceProfile) -> Option<ServiceProfile> {
+    let config = storage::read(profile).ok()?;
+    let endpoint = network::endpoint(&config, profile).ok()?;
+    if endpoint.base_url == profile.base_url {
+        return None;
+    }
+    let mut updated = profile.clone();
+    updated.base_url = endpoint.base_url;
+    Some(updated)
+}
+
+fn external_candidates_for_profile(
+    profile: &ServiceProfile,
+    planned: Option<&ServiceProfile>,
+    original: Option<&ServiceProfile>,
+) -> Vec<ServiceProfile> {
+    let mut candidates = Vec::new();
+    let mut push = |item: ServiceProfile| {
+        let config_key = dunce::canonicalize(&item.config_path)
+            .map(|path| path.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| item.config_path.clone());
+        #[cfg(windows)]
+        let config_key = config_key.to_lowercase();
+        let duplicate = candidates.iter().any(|existing: &ServiceProfile| {
+            let existing_key = dunce::canonicalize(&existing.config_path)
+                .map(|path| path.to_string_lossy().into_owned())
+                .unwrap_or_else(|_| existing.config_path.clone());
+            #[cfg(windows)]
+            let existing_key = existing_key.to_lowercase();
+            existing_key == config_key && existing.base_url == item.base_url
+        });
+        if !duplicate {
+            candidates.push(item);
+        }
+    };
+    if let Some(planned) = planned {
+        push(planned.clone());
+    }
+    push(profile.clone());
+    if planned.is_none() {
+        if let Some(variant) = endpoint_variant(profile) {
+            push(variant);
+        }
+    }
+    if let Some(original) = original {
+        push(original.clone());
+        if let Some(variant) = endpoint_variant(original) {
+            push(variant);
+        }
+    }
+    candidates
+}
+
+fn detect_external_candidates(
+    candidates: &[ServiceProfile],
+) -> Result<Option<(ServiceProfile, external::VerifiedExternal)>, String> {
+    let mut first_error = None;
+    for candidate in candidates {
+        match external::detect(candidate) {
+            Ok(Some(instance)) => return Ok(Some((candidate.clone(), instance))),
+            Ok(None) => {}
+            Err(error) if first_error.is_none() => first_error = Some(error),
+            Err(_) => {}
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(None),
+    }
+}
+
 async fn take_over_service(
     state: Arc<RuntimeState>,
     profile: ServiceProfile,
@@ -3550,18 +3644,39 @@ async fn take_over_service(
         runtime_upgrade::assert_available(&state)?;
         external_management::assert_profile_manager_owned(&state, &profile)?;
         assert_stopped(&state, &profile)?;
+        let original = state
+            .original_profiles()?
+            .into_iter()
+            .find(|item| item.id == profile.id);
         let mut plan = prepare_startup(&profile, &state.processes, &state.tasks)?;
         plan.claim_runtime()?;
+        let _original_runtime_lease = match &original {
+            Some(original) => {
+                let original_root =
+                    dunce::canonicalize(&original.install_dir).map_err(|error| {
+                        diagnostics::io_error(&error, "无法核验原运行环境托管目录", "prepare")
+                    })?;
+                if original_root != plan.root {
+                    Some(processes::acquire_runtime_lease(&original_root)?)
+                } else {
+                    None
+                }
+            }
+            None => None,
+        };
         let secret = http::key(&profile.id)?;
-        let instance = external::detect(&profile)?.ok_or("没有可接管的本机Strata实例")?;
-        tokio::runtime::Handle::current().block_on(inspect_idle_http(&state, &profile))?;
-        instance.stop_verified_tree(&profile, || {
+        let candidates =
+            external_candidates_for_profile(&profile, Some(&plan.profile), original.as_ref());
+        let (matched, instance) =
+            detect_external_candidates(&candidates)?.ok_or("没有可接管的本机Strata实例")?;
+        tokio::runtime::Handle::current().block_on(inspect_idle_http(&state, &matched))?;
+        instance.stop_verified_tree(&matched, || {
             tokio::runtime::Handle::current().block_on(async {
-                inspect_idle_http(&state, &profile).await?;
-                instance.revalidate(&profile)?;
+                inspect_idle_http(&state, &matched).await?;
+                instance.revalidate(&matched)?;
                 let response = http::request_builder(
                     &state.client,
-                    &profile,
+                    &matched,
                     "/unload",
                     "POST",
                     Some(json!({})),
@@ -3586,7 +3701,7 @@ async fn take_over_service(
                 ) {
                     return Err("实例仍忙碌或不支持安全卸载，未停止实例".into());
                 }
-                inspect_idle_http(&state, &profile).await
+                inspect_idle_http(&state, &matched).await
             })
         })?;
         processes::register_service_logs(&state.logs, &profile.id)?;
@@ -5354,5 +5469,107 @@ ThreadingHTTPServer((a.host,a.port),Handler).serve_forever()
         assert!(older.contains("0.2.24") && older.contains("0.2.25"));
         assert!(ling32_release_refusal(Some("0.2.25")).is_none());
         assert!(ling32_release_refusal(Some("v0.2.27")).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn detect_external_candidates_finds_orphaned_wildcard_import_with_lan_profile() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("runtime");
+        let python = runtime_lease_fixture(&root);
+        let original_cfg = root.join("original.json");
+        let imported_cfg = temp.path().join("imports/local-test/config.json");
+        fs::create_dir_all(imported_cfg.parent().unwrap()).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let cfg_json = json!({
+            "exe": root.join("engine.exe"),
+            "args": ["--native", root.join("model.gguf")],
+            "host": "0.0.0.0",
+            "port": port
+        });
+        fs::write(&original_cfg, serde_json::to_vec(&cfg_json).unwrap()).unwrap();
+        fs::write(&imported_cfg, serde_json::to_vec(&cfg_json).unwrap()).unwrap();
+        fs::write(
+            root.join("serve/server.py"),
+            br#"import pathlib,socket,sys,time
+host=sys.argv[sys.argv.index('--host')+1]
+port=int(sys.argv[sys.argv.index('--port')+1])
+s=socket.socket();s.bind((host,port));s.listen()
+pathlib.Path('ready').write_text('ready')
+time.sleep(60)
+"#,
+        )
+        .unwrap();
+
+        let networks = sysinfo::Networks::new_with_refreshed_list();
+        let local_lan = networks
+            .values()
+            .flat_map(|network| network.ip_networks())
+            .filter_map(|network| match network.addr {
+                std::net::IpAddr::V4(ip) if ip.is_private() && !ip.is_loopback() => Some(ip),
+                _ => None,
+            })
+            .chain(std::iter::once(std::net::Ipv4Addr::new(127, 0, 0, 2)))
+            .find(|ip| std::net::TcpListener::bind((*ip, 0)).is_ok())
+            .expect("test needs an assigned non-127.0.0.1 interface or loopback alias");
+
+        struct ChildGuard(std::process::Child);
+        impl Drop for ChildGuard {
+            fn drop(&mut self) {
+                let _ = self.0.kill();
+                let _ = self.0.wait();
+            }
+        }
+        let mut command = Command::new(&python);
+        command
+            .current_dir(&root)
+            .args(["-u", "-m", "serve.server", "--engine", "strata", "--config"])
+            .arg(&imported_cfg)
+            .args(["--host", "0.0.0.0", "--port", &port.to_string()]);
+        processes::hidden(&mut command);
+        let _child = ChildGuard(command.spawn().unwrap());
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !root.join("ready").is_file() {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        let profile = ServiceProfile {
+            id: "local-test".into(),
+            name: "test".into(),
+            base_url: format!("http://{local_lan}:{port}"),
+            install_dir: root.to_string_lossy().into(),
+            python_path: python.clone(),
+            config_path: imported_cfg.to_string_lossy().into(),
+            managed: true,
+        };
+        let original = ServiceProfile {
+            id: "local-test".into(),
+            name: "test".into(),
+            base_url: format!("http://127.0.0.1:{port}"),
+            install_dir: root.to_string_lossy().into(),
+            python_path: python.clone(),
+            config_path: original_cfg.to_string_lossy().into(),
+            managed: true,
+        };
+        let candidates = external_candidates_for_profile(&profile, None, Some(&original));
+        let (matched, _instance) = detect_external_candidates(&candidates).unwrap().unwrap();
+        assert_eq!(
+            dunce::canonicalize(&matched.config_path).unwrap(),
+            dunce::canonicalize(&imported_cfg).unwrap()
+        );
+
+        let mismatched_cfg = temp.path().join("imports/other/config.json");
+        fs::create_dir_all(mismatched_cfg.parent().unwrap()).unwrap();
+        fs::write(&mismatched_cfg, serde_json::to_vec(&cfg_json).unwrap()).unwrap();
+        let mut wrong_profile = profile;
+        wrong_profile.config_path = mismatched_cfg.to_string_lossy().into();
+        let wrong_candidates = external_candidates_for_profile(&wrong_profile, None, None);
+        let err = detect_external_candidates(&wrong_candidates)
+            .err()
+            .expect("mismatched config must error");
+        assert!(!err.is_empty());
     }
 }

@@ -23,6 +23,7 @@ export interface LocalCandidate {
   config?: JsonObject;
   modelGroupKey?: string;
   detectedPort?: number;
+  detectedBaseUrl?: string;
   running?: boolean;
   reason?: string;
   /** Engine build (BUILD.json); not the Strata release users install. */

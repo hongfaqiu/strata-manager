@@ -83,3 +83,16 @@ test('callbacks remain optional and background scans do not disable management c
   assert.equal(refreshing.button('连接管理后台')?.props.disabled, false);
   assert.equal(refreshing.button('托管此服务')?.props.disabled, false);
 });
+
+test('LAN-exposed candidate uses detectedBaseUrl for health checks, display, and clipboard copy', async () => {
+  const copied = [];
+  const lanCandidate = { ...candidate, detectedPort: 18081, detectedBaseUrl: 'http://192.168.31.164:18081' };
+  const f = fixture({ props: { candidates: [lanCandidate], onCopy: value => copied.push(value) } });
+  assert.ok(text(f.tree()).includes('http://192.168.31.164:18081/v1'));
+  await f.queries()[0].queryFn();
+  assert.equal(f.calls.request[0].profile.baseUrl, 'http://192.168.31.164:18081');
+  const copyButton = nodes(f.tree()).find(node => node.type === 'button' && node.props['aria-label'] === '复制 OpenAI API Base URL');
+  assert.ok(copyButton);
+  copyButton.props.onClick();
+  assert.deepEqual(copied, ['http://192.168.31.164:18081/v1']);
+});

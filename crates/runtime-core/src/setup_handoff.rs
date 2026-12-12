@@ -734,6 +734,7 @@ fn find_and_register(
         config_modified_at: None,
         config: None,
         detected_port: None,
+        detected_base_url: None,
         running: None,
         reason: None,
         runtime_version: None,

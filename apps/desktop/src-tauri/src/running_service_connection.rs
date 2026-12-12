@@ -178,18 +178,24 @@ fn verified_owner(
         return Err("候选服务当前未运行，未更改托管关系".into());
     }
     validate_hello(data_dir, hello)?;
-    if hello["activeServices"]
-        .as_u64()
-        .is_none_or(|active| active == 0)
-    {
-        return Err("该管理后台没有可核验的运行中受管服务".into());
-    }
     let profile = matching_profile(candidate, data_dir, profiles)?;
     let status = statuses
         .iter()
         .find(|(id, _)| *id == profile.id)
         .map(|(_, status)| status)
         .ok_or("后台未返回所选配置的服务状态")?;
+    if hello["activeServices"].as_u64() == Some(0)
+        && status["running"] == false
+        && status["owned"] == false
+    {
+        return Err("RUNNING_OWNER_NOT_FOUND:该管理后台当前未托管此运行实例".into());
+    }
+    if hello["activeServices"]
+        .as_u64()
+        .is_none_or(|active| active == 0)
+    {
+        return Err("该管理后台没有可核验的运行中受管服务".into());
+    }
     if status["running"] != true || status["owned"] != true {
         return Err("运行实例尚未由该管理后台托管，未移动或停止服务".into());
     }
@@ -294,13 +300,7 @@ fn matching_profile<'a>(
         return Err("后台配置登记存在歧义，未更改托管关系".into());
     }
     let url = url::Url::parse(&profile.base_url).map_err(|error| error.to_string())?;
-    let local = url.host_str().is_some_and(|host| {
-        host == "localhost"
-            || host
-                .trim_matches(['[', ']'])
-                .parse::<std::net::IpAddr>()
-                .is_ok_and(|ip| ip.is_loopback())
-    });
+    let local = strata_runtime_core::network::management_host(&url).is_ok();
     if !local
         || !matches!(url.scheme(), "http" | "https")
         || !url.username().is_empty()
@@ -520,6 +520,7 @@ mod tests {
                 config_modified_at: None,
                 config: None,
                 detected_port: Some(18100),
+                detected_base_url: None,
                 running: Some(true),
                 reason: None,
                 runtime_version: None,
@@ -626,11 +627,66 @@ mod tests {
 
     #[test]
     fn owner_requires_matching_loopback_port() {
-        for url in ["http://127.0.0.1:18101", "https://example.com:18100"] {
+        for url in [
+            "http://127.0.0.1:18101",
+            "https://example.com:18100",
+            "http://0.0.0.0:18100",
+            "http://192.0.2.1:18100",
+        ] {
             let mut fixture = Fixture::new();
             fixture.profile.base_url = url.into();
             assert!(fixture.verify().is_err());
         }
+    }
+
+    fn assigned_local_ipv4() -> std::net::Ipv4Addr {
+        let networks = sysinfo::Networks::new_with_refreshed_list();
+        networks
+            .values()
+            .flat_map(|network| network.ip_networks())
+            .filter_map(|network| match network.addr {
+                std::net::IpAddr::V4(ip) if ip.is_private() && !ip.is_loopback() => Some(ip),
+                _ => None,
+            })
+            .chain(std::iter::once(std::net::Ipv4Addr::new(127, 0, 0, 2)))
+            .find(|ip| std::net::TcpListener::bind((*ip, 0)).is_ok())
+            .expect("test needs an assigned non-127.0.0.1 interface or loopback alias")
+    }
+
+    #[test]
+    fn owner_accepts_assigned_local_lan_ip() {
+        let mut fixture = Fixture::new();
+        let ip = assigned_local_ipv4();
+        fixture.profile.base_url = format!("http://{ip}:18100");
+        let verified = fixture.verify().unwrap();
+        assert_eq!(verified.profile_id, fixture.profile.id);
+    }
+
+    #[test]
+    fn unowned_registered_profile_reports_owner_not_found_for_takeover() {
+        let mut fixture = Fixture::new();
+        fixture.hello["activeServices"] = json!(0);
+        fixture.status = json!({"running": false, "owned": false});
+        let error = fixture.verify().unwrap_err();
+        assert!(error.starts_with("RUNNING_OWNER_NOT_FOUND:"), "{error}");
+
+        let mut inconsistent_owned = Fixture::new();
+        inconsistent_owned.hello["activeServices"] = json!(0);
+        inconsistent_owned.status = json!({"running": false, "owned": true});
+        let owned_error = inconsistent_owned.verify().unwrap_err();
+        assert!(
+            !owned_error.starts_with("RUNNING_OWNER_NOT_FOUND:"),
+            "{owned_error}"
+        );
+
+        let mut foreign_active = Fixture::new();
+        foreign_active.hello["activeServices"] = json!(1);
+        foreign_active.status = json!({"running": false, "owned": false});
+        let foreign_error = foreign_active.verify().unwrap_err();
+        assert!(
+            !foreign_error.starts_with("RUNNING_OWNER_NOT_FOUND:"),
+            "{foreign_error}"
+        );
     }
 
     #[test]
@@ -774,10 +830,19 @@ mod tests {
     #[cfg(windows)]
     impl IpcFixture {
         async fn new(claimed_pid: Option<u32>) -> Self {
-            Self::with_venv(claimed_pid, false).await
+            Self::with_venv_and_bind(claimed_pid, false, "127.0.0.1", "127.0.0.1").await
         }
 
         async fn with_venv(claimed_pid: Option<u32>, venv: bool) -> Self {
+            Self::with_venv_and_bind(claimed_pid, venv, "127.0.0.1", "127.0.0.1").await
+        }
+
+        async fn with_venv_and_bind(
+            claimed_pid: Option<u32>,
+            venv: bool,
+            listen_host: &str,
+            profile_host: &str,
+        ) -> Self {
             use std::os::windows::process::CommandExt;
             use windows_sys::Win32::System::Threading::{
                 OpenProcess, PROCESS_SYNCHRONIZE, PROCESS_TERMINATE,
@@ -798,7 +863,7 @@ mod tests {
             });
             let runtime = fixture._directory.path().join("runtime");
             fs::create_dir_all(runtime.join("serve")).unwrap();
-            fs::write(runtime.join("serve/server.py"),b"import socket,sys,time,pathlib,os\ns=socket.socket();s.bind(('127.0.0.1',int(sys.argv[sys.argv.index('--port')+1])));s.listen()\npathlib.Path('test-ready').write_text(str(os.getpid()))\ntime.sleep(60)\n").unwrap();
+            fs::write(runtime.join("serve/server.py"),b"import socket,sys,time,pathlib,os\nhost=sys.argv[sys.argv.index('--host')+1]\nport=int(sys.argv[sys.argv.index('--port')+1])\ns=socket.socket();s.bind((host,port));s.listen()\npathlib.Path('test-ready').write_text(str(os.getpid()))\ntime.sleep(60)\n").unwrap();
             let selected = if venv {
                 let environment = runtime.join(".venv");
                 let status = std::process::Command::new(python)
@@ -816,7 +881,7 @@ mod tests {
                 .current_dir(&runtime)
                 .args(["-u", "-m", "serve.server", "--engine", "strata", "--config"])
                 .arg(&fixture.profile.config_path)
-                .args(["--host", "127.0.0.1", "--port", &port.to_string()])
+                .args(["--host", listen_host, "--port", &port.to_string()])
                 .creation_flags(0x08000000)
                 .spawn()
                 .unwrap();
@@ -837,7 +902,7 @@ mod tests {
             let process = FixtureProcess { launcher, child };
             fixture.candidate.pid = Some(claimed_pid.unwrap_or(child_pid));
             fixture.candidate.detected_port = Some(port);
-            fixture.profile.base_url = format!("http://127.0.0.1:{port}");
+            fixture.profile.base_url = format!("http://{profile_host}:{port}");
             fixture.profile.install_dir = runtime.to_string_lossy().into();
             fixture.profile.python_path = selected.to_string_lossy().into();
             fixture.status["pid"] = json!(claimed_pid.unwrap_or(owned_pid));
@@ -884,6 +949,15 @@ mod tests {
                 server,
             }
         }
+    }
+
+    #[cfg(windows)]
+    #[tokio::test]
+    async fn wildcard_listener_with_lan_profile_url_passes_owner_verification() {
+        let lan = assigned_local_ipv4().to_string();
+        let fixture = IpcFixture::with_venv_and_bind(None, false, "0.0.0.0", &lan).await;
+        let connected = owner(&fixture.fixture.candidate).await.unwrap();
+        assert_eq!(connected.profile_id, fixture.fixture.profile.id);
     }
 
     #[cfg(windows)]

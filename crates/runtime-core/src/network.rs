@@ -214,7 +214,7 @@ fn management_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
-pub(crate) fn management_host(url: &url::Url) -> Result<IpAddr, String> {
+pub fn management_host(url: &url::Url) -> Result<IpAddr, String> {
     let ip = match url.host() {
         Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
         Some(url::Host::Ipv6(ip)) => IpAddr::V6(ip),

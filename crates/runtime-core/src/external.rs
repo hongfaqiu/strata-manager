@@ -96,6 +96,17 @@ fn validate_arguments(
 }
 
 #[cfg(windows)]
+fn listener_matches_requested(
+    observed: &crate::network::ListenEndpoint,
+    requested: &crate::network::ListenEndpoint,
+) -> bool {
+    observed.address == requested.address
+        || (observed.listen_address.ip().is_unspecified()
+            && observed.listen_address.is_ipv4() == requested.address.is_ipv4()
+            && observed.port == requested.port)
+}
+
+#[cfg(windows)]
 fn validate_server_arguments(profile: &ServiceProfile, argv: &[String]) -> Result<(), String> {
     let mut index = 1;
     while argv
@@ -168,7 +179,7 @@ fn validate_server_arguments(profile: &ServiceProfile, argv: &[String]) -> Resul
     let observed =
         crate::network::endpoint(&serde_json::json!({"host":host,"port":port}), profile)?;
     let requested = crate::network::endpoint(&serde_json::json!({}), profile)?;
-    if observed.address != requested.address {
+    if !listener_matches_requested(&observed, &requested) {
         return Err("实例监听地址与所选本机服务不一致，拒绝接管".into());
     }
     Ok(())
@@ -1489,6 +1500,70 @@ time.sleep(90)
             let mut remote = profile;
             remote.base_url = "http://example.com:18339".into();
             assert!(local_port(&remote).is_err());
+        }
+        #[test]
+        fn wildcard_listener_matches_assigned_local_lan_endpoint_and_rejects_mismatches() {
+            let temp = tempfile::tempdir().unwrap();
+            let image = std::env::current_exe().unwrap();
+            let config = temp.path().join("strata.json");
+            std::fs::write(&config, b"{\"host\":\"0.0.0.0\",\"port\":18339}").unwrap();
+            let networks = sysinfo::Networks::new_with_refreshed_list();
+            let local_lan = networks
+                .values()
+                .flat_map(|network| network.ip_networks())
+                .filter_map(|network| match network.addr {
+                    std::net::IpAddr::V4(ip) if ip.is_private() && !ip.is_loopback() => Some(ip),
+                    _ => None,
+                })
+                .chain(std::iter::once(std::net::Ipv4Addr::new(127, 0, 0, 2)))
+                .find(|ip| std::net::TcpListener::bind((*ip, 0)).is_ok())
+                .expect("test needs an assigned non-127.0.0.1 interface or loopback alias");
+            let lan_profile = ServiceProfile {
+                id: "lan-fixture".into(),
+                name: "".into(),
+                base_url: format!("http://{local_lan}:18339"),
+                install_dir: temp.path().to_string_lossy().into(),
+                config_path: config.to_string_lossy().into(),
+                python_path: image.to_string_lossy().into(),
+                managed: true,
+            };
+            let argv_without_host = vec![
+                image.to_string_lossy().into_owned(),
+                "-u".into(),
+                "-m".into(),
+                "serve.server".into(),
+                "--engine".into(),
+                "strata".into(),
+                "--config".into(),
+                config.to_string_lossy().into_owned(),
+                "--port".into(),
+                "18339".into(),
+            ];
+            // Wildcard config host (`0.0.0.0`) serves a verified local LAN profile URL.
+            assert!(validate_arguments(&lan_profile, &image, &argv_without_host).is_ok());
+
+            let mut argv_wildcard = argv_without_host.clone();
+            argv_wildcard.extend(["--host".into(), "0.0.0.0".into()]);
+            assert!(validate_arguments(&lan_profile, &image, &argv_wildcard).is_ok());
+
+            let mut argv_exact_lan = argv_without_host.clone();
+            argv_exact_lan.extend(["--host".into(), local_lan.to_string()]);
+            assert!(validate_arguments(&lan_profile, &image, &argv_exact_lan).is_ok());
+
+            // Concrete LAN listener must not claim a loopback-only profile URL.
+            let mut loopback_profile = lan_profile.clone();
+            loopback_profile.base_url = "http://127.0.0.1:18339".into();
+            assert!(validate_arguments(&loopback_profile, &image, &argv_exact_lan).is_err());
+
+            // Loopback-only listener must not claim a concrete LAN profile URL.
+            let mut argv_loopback = argv_without_host.clone();
+            argv_loopback.extend(["--host".into(), "127.0.0.1".into()]);
+            assert!(validate_arguments(&lan_profile, &image, &argv_loopback).is_err());
+
+            // IPv4 wildcard listener must not match an IPv6 management URL.
+            let mut ipv6_profile = lan_profile;
+            ipv6_profile.base_url = "http://[::1]:18339".into();
+            assert!(validate_arguments(&ipv6_profile, &image, &argv_wildcard).is_err());
         }
         #[test]
         fn real_windows_venv_chain_matches_and_rejects_wrong_home_argv_and_image() {

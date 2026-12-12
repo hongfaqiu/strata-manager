@@ -38,6 +38,8 @@ pub struct LocalCandidate {
     pub config: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detected_port: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub running: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -960,6 +962,7 @@ fn inspect_config(
         config_modified_at: config_modified_at(&config),
         config: Some(display_config(&value)),
         detected_port: Some(detected_port),
+        detected_base_url: Some(profile.base_url.clone()),
         running: Some(false),
         reason: if fatal_reasons.is_empty() {
             None
@@ -2833,6 +2836,7 @@ pub(crate) fn prepare_legacy_import(
         config_modified_at: None,
         config: None,
         detected_port: None,
+        detected_base_url: None,
         running: None,
         reason: None,
         runtime_version: None,
@@ -2932,12 +2936,14 @@ fn prepare_import_inner(
         let port = import_port(port, &inspected)?;
         let mut value = inspected.value;
         let object = value.as_object_mut().ok_or("配置必须为对象")?;
-        object.entry("host").or_insert_with(|| {
-            Value::String(
-                hint.and_then(|hint| hint.host.clone())
-                    .unwrap_or_else(|| "127.0.0.1".into()),
-            )
-        });
+        if let Some(observed_host) = hint.and_then(|hint| hint.host.as_deref()) {
+            network::listen_ip(observed_host)?;
+            object.insert("host".into(), Value::String(observed_host.to_owned()));
+        } else {
+            object
+                .entry("host")
+                .or_insert_with(|| Value::String("127.0.0.1".into()));
+        }
         object.insert("port".into(), Value::from(port));
         object.insert(
             "cwd".into(),
@@ -5140,5 +5146,90 @@ mod tests {
         let reason = missing_modules_reason(&choice).unwrap();
         assert!(reason.contains("检测失败或超时"), "{reason}");
         assert!(!reason.contains("依赖缺失"), "{reason}");
+    }
+
+    #[test]
+    fn detected_base_url_preserves_lan_or_wildcard_management_url() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical_local(temp.path()).unwrap();
+        fs::create_dir_all(root.join("serve")).unwrap();
+        fs::write(root.join("setup.py"), b"# fixture").unwrap();
+        fs::write(root.join("serve/server.py"), b"# fixture").unwrap();
+        let python = if cfg!(windows) {
+            root.join(".venv/Scripts/python.exe")
+        } else {
+            root.join(".venv/bin/python")
+        };
+        fs::create_dir_all(python.parent().unwrap()).unwrap();
+        fs::write(&python, b"python").unwrap();
+        let engine = root.join("engine/strata.exe");
+        fs::create_dir_all(engine.parent().unwrap()).unwrap();
+        fs::write(&engine, b"engine").unwrap();
+        let model = root.join("model.gguf");
+        fs::write(&model, b"gguf").unwrap();
+
+        let networks = sysinfo::Networks::new_with_refreshed_list();
+        let local_lan = networks
+            .values()
+            .flat_map(|network| network.ip_networks())
+            .filter_map(|network| match network.addr {
+                IpAddr::V4(ip) if ip.is_private() && !ip.is_loopback() => Some(ip),
+                _ => None,
+            })
+            .chain(std::iter::once(Ipv4Addr::new(127, 0, 0, 2)))
+            .find(|ip| TcpListener::bind((*ip, 0)).is_ok())
+            .expect("test needs an assigned non-127.0.0.1 interface or loopback alias");
+
+        let wildcard_cfg = root.join("wildcard.json");
+        fs::write(
+            &wildcard_cfg,
+            serde_json::to_vec(&serde_json::json!({
+                "exe": engine,
+                "args": ["--native", &model],
+                "host": "0.0.0.0",
+                "port": 18291
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let wildcard = inspect_config(
+            &root,
+            &wildcard_cfg,
+            Some(&python.to_string_lossy()),
+            None,
+            "test",
+            &mut PythonCache::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            wildcard.candidate.detected_base_url.as_deref(),
+            Some("http://127.0.0.1:18291")
+        );
+
+        let lan_cfg = root.join("lan.json");
+        fs::write(
+            &lan_cfg,
+            serde_json::to_vec(&serde_json::json!({
+                "exe": engine,
+                "args": ["--native", &model],
+                "host": local_lan.to_string(),
+                "port": 18292
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let lan = inspect_config(
+            &root,
+            &lan_cfg,
+            Some(&python.to_string_lossy()),
+            None,
+            "test",
+            &mut PythonCache::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            lan.candidate.detected_base_url.as_deref(),
+            Some(format!("http://{local_lan}:18292").as_str())
+        );
     }
 }
