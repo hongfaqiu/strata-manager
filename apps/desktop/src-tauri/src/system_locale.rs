@@ -66,6 +66,7 @@ fn installer_language(value: &str) -> Option<&'static str> {
         1034 => Some("es"),
         2070 => Some("pt"),
         1049 => Some("ru"),
+        1040 => Some("it"),
         _ => None,
     }
 }
@@ -213,6 +214,7 @@ mod tests {
             Some("es"),
             Some("pt"),
             Some("ru"),
+            Some("it"),
         ] {
             assert!(uses_english_fallback(language), "{language:?}");
         }
@@ -296,10 +298,11 @@ mod tests {
             ("1034", "es"),
             ("2070", "pt"),
             ("1049", "ru"),
+            ("1040", "it"),
         ] {
             assert_eq!(installer_language(id), Some(language));
         }
-        for invalid in ["", "1040", "abc", "1033;echo test", "999999999"] {
+        for invalid in ["", "1055", "abc", "1033;echo test", "999999999"] {
             assert_eq!(installer_language(invalid), None);
         }
     }
