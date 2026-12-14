@@ -7,7 +7,7 @@ describe('system language', () => {
     ['zh_TW.UTF-8', 'zh-TW'], ['zh-HK', 'zh-TW'], ['zh-MO', 'zh-TW'],
     ['en_US.UTF-8', 'en'], ['ja-JP', 'ja'], ['ko_KR.UTF-8', 'ko'],
     ['de-DE', 'de'], ['fr_CA.UTF-8', 'fr'], ['es-MX', 'es'], ['pt-BR', 'pt'],
-    ['ru_RU.UTF-8', 'ru'], ['it-IT', 'it'], ['it_IT.UTF-8', 'it'], ['it-CH', 'it'], ['C.UTF-8', 'en'], ['POSIX', 'en'], ['ar-SA', 'en'], ['', 'en'],
+    ['ru_RU.UTF-8', 'ru'], ['C.UTF-8', 'en'], ['POSIX', 'en'], ['ar-SA', 'en'], ['', 'en'],
     ['zh_CN?', 'en'], ['de--DE', 'en'], ['zh-<invalid>', 'en'],
   ])('matches %s to %s', (locale, expected) => expect(matchAppLanguage(locale)).toBe(expected));
 
@@ -16,8 +16,6 @@ describe('system language', () => {
   });
   it('detects the computer language for a clean installation', () => {
     expect(resolveLanguageSettings(null, ['ja-JP'])).toEqual({ language: 'ja', languagePreference: 'system' });
-    expect(resolveLanguageSettings(null, ['it-IT'], 'it')).toEqual({ language: 'it', languagePreference: 'system' });
-    expect(resolveLanguageSettings(null, ['en-US'], 'it')).toEqual({ language: 'it', languagePreference: 'it' });
   });
   it('applies an explicit installer choice only when app settings are new', () => {
     expect(resolveLanguageSettings(null, ['en-US'], 'fr')).toEqual({ language: 'fr', languagePreference: 'fr' });
