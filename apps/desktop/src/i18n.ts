@@ -136,6 +136,6 @@ export const en: Record<TextKey, string> = {
 };
 Object.assign(en, d2Strings.en, arenaStrings.en, chatRenderStrings.en, onboardingStrings.en, multiVersionStrings.en, speedBoostStrings.en); Object.assign(zh, d2Strings['zh-CN'], arenaStrings['zh-CN'], chatRenderStrings['zh-CN'], onboardingStrings['zh-CN'], multiVersionStrings['zh-CN'], speedBoostStrings['zh-CN']);
 const packs = {en, 'zh-CN':zh, 'zh-TW':traditionalChinese, ja:japanese, ko:korean, de:german, fr:french, es:spanish, pt:portuguese, ru:russian, it:italian};
-export const languageResources = Object.fromEntries(supportedLanguages.map(({code})=>[code,{translation:{...en,...packs[code],...languageCopy[code],...d2Strings[code],...arenaStrings[code],...chatRenderStrings[code],...onboardingStrings[code],...multiVersionStrings[code],...(code === 'it' ? undefined : speedBoostStrings[code])}}]));
+export const languageResources = Object.fromEntries(supportedLanguages.map(({code})=>[code,{translation:{...en,...packs[code],...languageCopy[code],...d2Strings[code],...arenaStrings[code],...chatRenderStrings[code],...onboardingStrings[code],...multiVersionStrings[code],...speedBoostStrings[code]}}]));
 void i18n.use(initReactI18next).init({ resources: languageResources, supportedLngs: supportedLanguages.map(item=>item.code), lng: matchAppLanguage(typeof navigator === 'undefined' ? '' : navigator.language), fallbackLng: 'en', interpolation: { escapeValue: false } });
 export default i18n;
