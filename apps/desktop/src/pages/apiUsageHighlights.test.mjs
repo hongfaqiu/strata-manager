@@ -84,7 +84,7 @@ test('new strings are translated for zh-CN and en', () => {
     assert.ok(row, key);
     assert.notEqual(row[1], row[2]);
     const line = strings.split('\n').find(entry => entry.startsWith(`  ${key}: [`));
-    assert.equal((line.match(/'(?:[^'\\]|\\.)*'/g) ?? []).length, 10, `${key} has all 10 languages`);
+    assert.equal((line.match(/'(?:[^'\\]|\\.)*'/g) ?? []).length, 11, `${key} has all 11 languages`);
   }
   assert.doesNotMatch(strings, /hlEnergyUnsupported/);
   assert.match(strings, /energyEstimate: \['耗电（估算）'/);

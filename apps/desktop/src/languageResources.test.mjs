@@ -9,7 +9,7 @@ test('all interface packs contain every key and preserve interpolation markers',
   try {
     const {en, languageResources} = await server.ssrLoadModule('/src/i18n.ts');
     const expected = Object.keys(en).sort();
-    assert.equal(Object.keys(languageResources).length,10);
+    assert.equal(Object.keys(languageResources).length,11);
     const markers = value => (value.match(/\{\{[^}]+\}\}/g) ?? []).sort();
     for (const [locale,{translation}] of Object.entries(languageResources)) {
       assert.deepEqual(Object.keys(translation).sort(),expected,locale+' key coverage');
