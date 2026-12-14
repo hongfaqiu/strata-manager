@@ -10,6 +10,7 @@ export const supportedLanguages = [
   {code: 'es', label: 'Español'},
   {code: 'pt', label: 'Português'},
   {code: 'ru', label: 'Русский'},
+  {code: 'it', label: 'Italiano'},
 ] as const;
 export type AppLanguage = typeof supportedLanguages[number]['code'];
 export type BaseLanguage = 'zh-CN' | 'en';

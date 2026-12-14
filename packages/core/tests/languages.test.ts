@@ -7,7 +7,7 @@ describe('system language', () => {
     ['zh_TW.UTF-8', 'zh-TW'], ['zh-HK', 'zh-TW'], ['zh-MO', 'zh-TW'],
     ['en_US.UTF-8', 'en'], ['ja-JP', 'ja'], ['ko_KR.UTF-8', 'ko'],
     ['de-DE', 'de'], ['fr_CA.UTF-8', 'fr'], ['es-MX', 'es'], ['pt-BR', 'pt'],
-    ['ru_RU.UTF-8', 'ru'], ['C.UTF-8', 'en'], ['POSIX', 'en'], ['ar-SA', 'en'], ['', 'en'],
+    ['ru_RU.UTF-8', 'ru'], ['it-IT', 'it'], ['it_CH.UTF-8', 'it'], ['C.UTF-8', 'en'], ['POSIX', 'en'], ['ar-SA', 'en'], ['', 'en'],
     ['zh_CN?', 'en'], ['de--DE', 'en'], ['zh-<invalid>', 'en'],
   ])('matches %s to %s', (locale, expected) => expect(matchAppLanguage(locale)).toBe(expected));
 
@@ -36,8 +36,8 @@ describe('system language', () => {
     expect(resolveLanguageSettings({language: 'ar', languagePreference: 42}, ['en-US'])).toEqual({ language: 'en', languagePreference: 'system' });
     expect(resolveLanguageSettings({language: 'en', languagePreference: '__proto__'}, ['ja-JP'])).toEqual({ language: 'en', languagePreference: 'en' });
   });
-  it('supports ten distinct selectable locales', () => {
-    expect(supportedLanguages).toHaveLength(10);
-    expect(new Set(supportedLanguages.map(item=>item.code)).size).toBe(10);
+  it('supports eleven distinct selectable locales', () => {
+    expect(supportedLanguages).toHaveLength(11);
+    expect(new Set(supportedLanguages.map(item=>item.code)).size).toBe(11);
   });
 });

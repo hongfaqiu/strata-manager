@@ -47,7 +47,7 @@ test('uploads say whether the run evidence verified, and the hint explains immed
   for (const key of ['arenaVerifiedHint', 'arenaLog_verified', 'arenaLog_pending']) {
     const line = strings.split('\n').find(l => l.trim().startsWith(key + ':'));
     assert.ok(line, key);
-    assert.equal(line.match(/'(?:[^'\\]|\\.)*'/g).length, 10, `${key} has all 10 languages`);
+    assert.equal(line.match(/'(?:[^'\\]|\\.)*'/g).length, 11, `${key} has all 11 languages`);
   }
   assert.doesNotMatch(strings, /2 天内上传 3 次|3 uploads over at least 2 days/, 'no probation wording left');
 });
@@ -64,7 +64,7 @@ test('the leaderboard adds facet filters and a sort switch while keeping the har
   for (const key of ['arenaFilters', 'arenaFilterAny', 'arenaFilterGpu', 'arenaFilterVram', 'arenaFilterRam', 'arenaFilterReset', 'arenaFilterShown', 'arenaNoMatch', 'arenaNoMatchHint', 'arenaSort', 'arenaSort_decode8k', 'arenaSort_decode128k', 'arenaSort_prefill', 'arenaSort_machines']) {
     const line = strings.split('\n').find(l => l.trim().startsWith(key + ':'));
     assert.ok(line, key);
-    assert.equal(line.match(/'(?:[^'\\]|\\.)*'/g).length, 10, `${key} has all 10 languages`);
+    assert.equal(line.match(/'(?:[^'\\]|\\.)*'/g).length, 11, `${key} has all 11 languages`);
   }
 });
 
@@ -94,7 +94,7 @@ test('only real network failures show "leaderboard unavailable"; app-side failur
   for (const key of ['arenaErrorTitle', 'arenaErrorHint', 'arenaErrorCode']) {
     const line = strings.split('\n').find(l => l.trim().startsWith(key + ':'));
     assert.ok(line, key);
-    assert.equal(line.match(/'(?:[^'\\]|\\.)*'/g).length, 10, `${key} has all 10 languages`);
+    assert.equal(line.match(/'(?:[^'\\]|\\.)*'/g).length, 11, `${key} has all 11 languages`);
   }
 });
 

@@ -8,9 +8,9 @@ const compile = url => ts.transpileModule(readFileSync(url, 'utf8'), { compilerO
 const module = { exports: {} };
 vm.runInNewContext(compile(new URL('./orcaCopy.ts', import.meta.url)), { module, exports: module.exports });
 const { orcaCopy } = module.exports;
-const languages = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru'];
+const languages = ['en', 'zh-CN', 'zh-TW', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru', 'it'];
 
-test('OrcaRouter import copy covers all 10 languages with the same keys', () => {
+test('OrcaRouter import copy covers all 11 languages with the same keys', () => {
   assert.deepEqual(Object.keys(orcaCopy).sort(), [...languages].sort());
   const keys = Object.keys(orcaCopy.en).sort();
   for (const language of languages) {
