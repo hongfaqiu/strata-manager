@@ -5,6 +5,18 @@ Maintain both languages for each version. Move unreleased changes into the actua
 
 ## [Unreleased]
 
+## [0.2.67] - 2026-12-14
+
+### 中文
+
+- **修复 Control/Terminal 运行环境使用共享组件/shape 引擎具体路径时更新报错**：当运行环境目录（如上游 `terminal/`）无本地 `engine/` 目录、且配置中的 `exe` 指向共享组件目录（如 `%LOCALAPPDATA%\Strata\components\shapes\q4_lite\engine\...` 或 `components\engine\...`）的具体可执行文件路径时，更新前自动匹配更新包现在会从关联配置和已安装的组件/shape 引擎识别 CUDA/HIP 类型，不再误报「无法识别当前 CUDA/HIP 引擎，请手动选择更新包」；执行更新和版本切换时也会保留共享组件目录中的引擎不被覆盖，不再误报「引擎在所选运行环境目录之外」（普通外部运行环境引擎仍保持原有保护）。同时 `resolve_runtime_zip_asset` 不再在错误提示前暴露内部 `runtime_operation:` 前缀。
+- Mac 引擎仍固定 0.1.47。
+
+### English
+
+- **Fixed runtime updates when a Control/Terminal runtime uses a concrete component/shape engine path**: when a runtime folder (such as an upstream `terminal/` directory) has no local `engine/` folder and its configuration points `exe` to an installed package inside the shared components directory (e.g. `components/shapes/q4_lite/engine/...` or `components/engine/...`), automatic package matching now detects the CUDA/HIP variant from the associated profile and installed component/shape engines instead of failing with "The installed CUDA/HIP engine is not recognised; choose the update package". Runtime updates and version switches now preserve those shared component/shape engines in place instead of failing with "engine outside the selected runtime directory" (ordinary external runtime engines remain guarded). `resolve_runtime_zip_asset` also strips the internal `runtime_operation:` prefix from user-facing messages.
+- The Mac engine stays pinned at 0.1.47.
+
 ## [0.2.66] - 2026-12-14
 
 ### 中文
