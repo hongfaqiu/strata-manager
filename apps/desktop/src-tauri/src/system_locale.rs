@@ -214,7 +214,6 @@ mod tests {
             Some("es"),
             Some("pt"),
             Some("ru"),
-            Some("it"),
         ] {
             assert!(uses_english_fallback(language), "{language:?}");
         }
