@@ -255,12 +255,11 @@ fn read_package(folder: &Path, platform: &str) -> Result<ComponentEngine, String
     read_package_for(folder, platform, COMPONENT_ID, None)
 }
 
-fn read_package_for(
+fn read_package_manifest(
     folder: &Path,
-    platform: &str,
     expected_id: &str,
     expected_shape: Option<&str>,
-) -> Result<ComponentEngine, String> {
+) -> Result<(String, String, String, String), String> {
     let path = folder.join(MANIFEST);
     let meta = fs::symlink_metadata(&path).map_err(|_| format!("{MANIFEST} 缺失"))?;
     if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
@@ -302,13 +301,24 @@ fn read_package_for(
     let package_platform = field("platform")?;
     let backend = field("backend")?;
     let entrypoint = field("entrypoint")?;
+    if !plain_relative(&entrypoint) {
+        return Err(format!("{MANIFEST} 的 entrypoint 无效"));
+    }
+    Ok((version, package_platform, backend, entrypoint))
+}
+
+fn read_package_for(
+    folder: &Path,
+    platform: &str,
+    expected_id: &str,
+    expected_shape: Option<&str>,
+) -> Result<ComponentEngine, String> {
+    let (version, package_platform, backend, entrypoint) =
+        read_package_manifest(folder, expected_id, expected_shape)?;
     if package_platform != platform {
         return Err(format!(
             "{version} {package_platform}-{backend} 不是本机平台（{platform}）的引擎"
         ));
-    }
-    if !plain_relative(&entrypoint) {
-        return Err(format!("{MANIFEST} 的 entrypoint 无效"));
     }
     let exe = if expected_shape.is_some() {
         match check_regular_file_no_symlink(folder, &entrypoint) {
@@ -570,6 +580,22 @@ pub fn installed_shape_engine_for_runtime_on(
     backend: Option<&str>,
     platform: &str,
 ) -> Result<ShapeEngineStatus, String> {
+    installed_shape_engine_for_runtime_in(
+        root,
+        components_dir().as_deref(),
+        shape,
+        backend,
+        platform,
+    )
+}
+
+pub(crate) fn installed_shape_engine_for_runtime_in(
+    root: &Path,
+    components: Option<&Path>,
+    shape: &str,
+    backend: Option<&str>,
+    platform: &str,
+) -> Result<ShapeEngineStatus, String> {
     if component_id_for_shape(shape).is_none() {
         return Err(format!("无效的 shape 名称：{shape}"));
     }
@@ -578,10 +604,9 @@ pub fn installed_shape_engine_for_runtime_on(
     if matches!(managed_status, ShapeEngineStatus::Installed { .. }) {
         return Ok(managed_status);
     }
-    if let Some(user_components) = components_dir() {
+    if let Some(user_components) = components {
         if user_components != managed {
-            let user_status =
-                installed_shape_engine_in(&user_components, shape, backend, platform)?;
+            let user_status = installed_shape_engine_in(user_components, shape, backend, platform)?;
             if !matches!(user_status, ShapeEngineStatus::NotInstalled) {
                 return Ok(user_status);
             }
@@ -691,7 +716,7 @@ pub fn control_engine(root: &Path) -> Option<ComponentEngine> {
     control_engine_in(root, components_dir().as_deref(), &host_platform())
 }
 
-fn control_engine_in(
+pub(crate) fn control_engine_in(
     root: &Path,
     components: Option<&Path>,
     platform: &str,
@@ -786,6 +811,15 @@ pub fn resolve(reference: &str, config: &Value) -> Result<ComponentEngine, Strin
 }
 
 fn resolve_for(reference: &str, config: &Value, platform: &str) -> Result<ComponentEngine, String> {
+    resolve_with_components(reference, config, components_dir().as_deref(), platform)
+}
+
+pub(crate) fn resolve_with_components(
+    reference: &str,
+    config: &Value,
+    components: Option<&Path>,
+    platform: &str,
+) -> Result<ComponentEngine, String> {
     let target = parse_target(reference)?;
     let backend = config.get("backend").and_then(Value::as_str);
     if matches!(target, ComponentTarget::Engine) {
@@ -801,13 +835,107 @@ fn resolve_for(reference: &str, config: &Value, platform: &str) -> Result<Compon
             }
         }
     }
-    let components = components_dir().ok_or_else(|| match &target {
+    let components = components.ok_or_else(|| match &target {
         ComponentTarget::Engine => "无法确定 Strata 组件目录".to_owned(),
         ComponentTarget::Shape { component_id, .. } => {
             shape_missing_reason(component_id, "无法确定 Strata 组件目录")
         }
     })?;
-    resolve_in(&components, reference, backend, platform)
+    resolve_in(components, reference, backend, platform)
+}
+
+/// Whether `exe` is a concrete binary inside an installed Strata component or shape engine
+/// package (under `components_dir()` or `<runtime_root>/components`) rather than a runtime's own
+/// `engine/` folder or an unrelated external directory.
+pub fn is_installed_component_exe(exe: &Path, runtime_root: Option<&Path>) -> bool {
+    is_installed_component_exe_in(exe, components_dir().as_deref(), runtime_root)
+}
+
+pub(crate) fn is_installed_component_exe_in(
+    exe: &Path,
+    components: Option<&Path>,
+    runtime_root: Option<&Path>,
+) -> bool {
+    let Ok(exe_meta) = fs::symlink_metadata(exe) else {
+        return false;
+    };
+    if exe_meta.file_type().is_symlink() || !exe_meta.is_file() {
+        return false;
+    }
+    let Some(raw_parent) = exe.parent() else {
+        return false;
+    };
+    let Ok(parent) = dunce::canonicalize(raw_parent) else {
+        return false;
+    };
+    let managed = runtime_root.map(|root| root.join(MANAGED_COMPONENTS_DIR));
+    let candidates = [components, managed.as_deref()];
+    for candidate in candidates.into_iter().flatten() {
+        let Ok(cand_meta) = fs::symlink_metadata(candidate) else {
+            continue;
+        };
+        if cand_meta.file_type().is_symlink() || !cand_meta.is_dir() {
+            continue;
+        }
+        let Ok(canonical_root) = dunce::canonicalize(candidate) else {
+            continue;
+        };
+        let Ok(rel) = parent.strip_prefix(&canonical_root) else {
+            continue;
+        };
+        let mut segments = Vec::new();
+        let mut valid_components = true;
+        for component in rel.components() {
+            match component {
+                std::path::Component::Normal(part) => match part.to_str() {
+                    Some(s) => segments.push(s),
+                    None => {
+                        valid_components = false;
+                        break;
+                    }
+                },
+                _ => {
+                    valid_components = false;
+                    break;
+                }
+            }
+        }
+        if !valid_components {
+            continue;
+        }
+        let (expected_id, expected_shape): (String, Option<&str>) = match segments.as_slice() {
+            ["engine", pkg] if !pkg.is_empty() && !pkg.starts_with('.') => {
+                (COMPONENT_ID.to_owned(), None)
+            }
+            ["shapes", shape, "engine", pkg]
+                if is_valid_shape_name(shape) && !pkg.is_empty() && !pkg.starts_with('.') =>
+            {
+                let Some(id) = component_id_for_shape(shape) else {
+                    continue;
+                };
+                (id, Some(*shape))
+            }
+            _ => continue,
+        };
+        let mut current = canonical_root.clone();
+        let mut has_symlink = false;
+        for seg in &segments {
+            current.push(seg);
+            if !fs::symlink_metadata(&current)
+                .is_ok_and(|meta| meta.is_dir() && !meta.file_type().is_symlink())
+            {
+                has_symlink = true;
+                break;
+            }
+        }
+        if has_symlink {
+            continue;
+        }
+        if read_package_manifest(&parent, &expected_id, expected_shape).is_ok() {
+            return true;
+        }
+    }
+    false
 }
 
 /// The engine path for a run config's `exe`: None when it is a plain path (the caller
@@ -1735,5 +1863,139 @@ mod tests {
 
         // Invalid shape name returns Err.
         assert!(installed_shape_engine("../bad", None, "windows-x86_64").is_err());
+    }
+
+    #[test]
+    fn recognizes_installed_component_and_shape_exe_paths_only() {
+        let temp = tempfile::tempdir().unwrap();
+        let components = temp.path().join("components");
+        let runtime_root = temp.path().join("runtime");
+        let other_root = temp.path().join("other-runtime");
+        fs::create_dir_all(&runtime_root).unwrap();
+
+        let std_pkg = components.join("engine/0.1.73-windows-x86_64-cuda");
+        fs::create_dir_all(&std_pkg).unwrap();
+        fs::write(std_pkg.join("strata.exe"), b"engine").unwrap();
+        fs::write(
+            std_pkg.join(MANIFEST),
+            manifest("0.1.73", "windows-x86_64", "cuda").to_string(),
+        )
+        .unwrap();
+
+        let q4_pkg = components.join("shapes/q4_lite/engine/0.1.77-windows-x86_64-cuda-cuda13");
+        fs::create_dir_all(&q4_pkg).unwrap();
+        fs::write(q4_pkg.join("strata.exe"), b"engine").unwrap();
+        fs::write(q4_pkg.join("strata-q4-lite.exe"), b"engine").unwrap();
+        fs::write(
+            q4_pkg.join(MANIFEST),
+            shape_manifest("0.1.77", "windows-x86_64", "cuda", "strata.exe").to_string(),
+        )
+        .unwrap();
+
+        let managed_pkg = runtime_root
+            .join(MANAGED_COMPONENTS_DIR)
+            .join("shapes/q4_lite/engine/0.1.77-windows-x86_64-cuda-cuda13");
+        fs::create_dir_all(&managed_pkg).unwrap();
+        fs::write(managed_pkg.join("strata.exe"), b"engine").unwrap();
+        fs::write(
+            managed_pkg.join(MANIFEST),
+            shape_manifest("0.1.77", "windows-x86_64", "cuda", "strata.exe").to_string(),
+        )
+        .unwrap();
+
+        // Standard and shape component packages (even sibling binaries and another platform) match.
+        assert!(is_installed_component_exe_in(
+            &std_pkg.join("strata.exe"),
+            Some(&components),
+            None
+        ));
+        assert!(is_installed_component_exe_in(
+            &q4_pkg.join("strata.exe"),
+            Some(&components),
+            None
+        ));
+        assert!(is_installed_component_exe_in(
+            &q4_pkg.join("strata-q4-lite.exe"),
+            Some(&components),
+            None
+        ));
+
+        // Runtime-managed <root>/components/shapes/... matches only when runtime_root is provided.
+        assert!(is_installed_component_exe_in(
+            &managed_pkg.join("strata.exe"),
+            Some(&components),
+            Some(&runtime_root)
+        ));
+        assert!(!is_installed_component_exe_in(
+            &managed_pkg.join("strata.exe"),
+            Some(&components),
+            None
+        ));
+
+        // Ordinary external runtime engine (even with engine-component.json) must not match.
+        let external_pkg = other_root.join("engine");
+        fs::create_dir_all(&external_pkg).unwrap();
+        fs::write(external_pkg.join("strata.exe"), b"engine").unwrap();
+        fs::write(
+            external_pkg.join(MANIFEST),
+            manifest("0.1.73", "windows-x86_64", "cuda").to_string(),
+        )
+        .unwrap();
+        assert!(!is_installed_component_exe_in(
+            &external_pkg.join("strata.exe"),
+            Some(&components),
+            Some(&runtime_root)
+        ));
+
+        // Missing manifest, wrong id/shape, or arbitrary path inside components must not match.
+        let no_manifest = components.join("engine/0.1.74-windows-x86_64-cuda");
+        fs::create_dir_all(&no_manifest).unwrap();
+        fs::write(no_manifest.join("strata.exe"), b"engine").unwrap();
+        assert!(!is_installed_component_exe_in(
+            &no_manifest.join("strata.exe"),
+            Some(&components),
+            None
+        ));
+
+        let wrong_id = components.join("shapes/q4_lite/engine/0.1.76-windows-x86_64-cuda");
+        fs::create_dir_all(&wrong_id).unwrap();
+        fs::write(wrong_id.join("strata.exe"), b"engine").unwrap();
+        fs::write(
+            wrong_id.join(MANIFEST),
+            manifest("0.1.76", "windows-x86_64", "cuda").to_string(),
+        )
+        .unwrap();
+        assert!(!is_installed_component_exe_in(
+            &wrong_id.join("strata.exe"),
+            Some(&components),
+            None
+        ));
+
+        let wrong_shape = components.join("shapes/q4_lite/engine/0.1.78-windows-x86_64-cuda");
+        fs::create_dir_all(&wrong_shape).unwrap();
+        fs::write(wrong_shape.join("strata.exe"), b"engine").unwrap();
+        let mut bad_shape_manifest =
+            shape_manifest("0.1.78", "windows-x86_64", "cuda", "strata.exe");
+        bad_shape_manifest["shape"] = json!("ling32");
+        fs::write(wrong_shape.join(MANIFEST), bad_shape_manifest.to_string()).unwrap();
+        assert!(!is_installed_component_exe_in(
+            &wrong_shape.join("strata.exe"),
+            Some(&components),
+            None
+        ));
+
+        let arbitrary = components.join("custom/bin");
+        fs::create_dir_all(&arbitrary).unwrap();
+        fs::write(arbitrary.join("strata.exe"), b"engine").unwrap();
+        fs::write(
+            arbitrary.join(MANIFEST),
+            manifest("0.1.73", "windows-x86_64", "cuda").to_string(),
+        )
+        .unwrap();
+        assert!(!is_installed_component_exe_in(
+            &arbitrary.join("strata.exe"),
+            Some(&components),
+            None
+        ));
     }
 }

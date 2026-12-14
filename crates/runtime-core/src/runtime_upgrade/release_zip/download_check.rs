@@ -5,7 +5,12 @@ use futures_util::StreamExt;
 use reqwest::{header, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::{fs::File, io::Read, path::Path, time::Duration};
+use std::{
+    fs::File,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 const SAMPLE_BYTES: u64 = 64 * 1024;
 const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
@@ -241,8 +246,15 @@ pub async fn resolve_release_download_asset_for(
     if !Path::new(install_dir).is_absolute() {
         return Err("运行环境目录必须是绝对路径".into());
     }
+    let components = crate::component_engine::components_dir();
+    let root = dunce::canonicalize(install_dir).unwrap_or_else(|_| PathBuf::from(install_dir));
+    let associated = super::profiles(state, &root).unwrap_or_default();
     // Linux packages match by the detected GPU when the installed engine has no known type.
-    let unknown = requested.is_none() && super::variant(Path::new(install_dir)).is_none();
+    let unknown = requested.is_none()
+        && super::engine_package::this_release_install_platform().is_none_or(|platform| {
+            super::variant_for_profiles_in(&root, &associated, components.as_deref(), platform)
+                .is_none()
+        });
     if unknown && super::engine_package::this_release_install_platform() != Some("linux-x86_64") {
         return Err("无法识别当前 CUDA/HIP 引擎，请手动选择更新包 / The installed CUDA/HIP engine is not recognised; choose the update package".into());
     }
@@ -258,13 +270,18 @@ pub async fn resolve_release_download_asset_for(
     if unknown && super::release_platform(&info) != Some("linux-x86_64") {
         return Err("无法识别当前 CUDA/HIP 引擎，请手动选择更新包 / The installed CUDA/HIP engine is not recognised; choose the update package".into());
     }
-    let install_dir = install_dir.to_owned();
     let requested = requested.map(str::to_owned);
     let chosen = {
         let info = info.clone();
         // GPU probes run tools (nvidia-smi, rocminfo); keep them off the async workers.
         tokio::task::spawn_blocking(move || {
-            super::choose_asset(&info, Path::new(&install_dir), requested.as_deref())
+            super::choose_asset_for_profiles_in(
+                &info,
+                &root,
+                &associated,
+                components.as_deref(),
+                requested.as_deref(),
+            )
         })
         .await
         .map_err(|error| error.to_string())??
@@ -476,6 +493,160 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(selected.variant, "cuda13");
+        assert_readonly(&state, &info);
+    }
+
+    #[test]
+    fn automatic_package_resolution_detects_component_and_shape_engines_on_control_runtime() {
+        let Some(platform) = super::super::engine_package::this_release_install_platform() else {
+            return;
+        };
+        let (temp, state, _, mut info) = fixture(b"official fixture archive");
+        let mut assets = Vec::new();
+        for (variant, name) in [
+            ("cuda13", "strata-windows-x64.zip"),
+            ("cuda12", "strata-windows-x64-cuda12.zip"),
+        ] {
+            let mut item = asset(b"official fixture archive");
+            item.variant = variant.into();
+            item.name = name.into();
+            item.url =
+                format!("https://github.com/Niko1221/Strata/releases/download/v0.1.42/{name}");
+            assets.push(item);
+        }
+        info["assets"] = serde_json::to_value(&assets).unwrap();
+        crate::store_set(
+            &state,
+            crate::runtime_upgrade::UPDATE_INFO_KEY.into(),
+            info.clone(),
+        )
+        .unwrap();
+
+        let components = temp.path().join("components");
+        let q4_pkg = components.join(format!(
+            "shapes/q4_lite/engine/0.1.77-{platform}-cuda-cuda13"
+        ));
+        fs::create_dir_all(&q4_pkg).unwrap();
+        let entry = if platform.starts_with("windows-") {
+            "strata.exe"
+        } else {
+            "strata"
+        };
+        let q4_exe = q4_pkg.join(entry);
+        fs::write(&q4_exe, b"engine").unwrap();
+        fs::write(
+            q4_pkg.join("engine-component.json"),
+            json!({
+                "schema_version": 2,
+                "id": "strata-q4-lite",
+                "name": "strata-q4-lite",
+                "shape": "q4_lite",
+                "version": "0.1.77",
+                "platform": platform,
+                "backend": "cuda",
+                "entrypoint": entry,
+                "variant": "cuda13",
+                "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let register = |id: &str, root: &Path, exe: &str| {
+            let cfg_path = state.data_dir().join(format!("{id}.json"));
+            fs::write(
+                &cfg_path,
+                serde_json::to_vec(&json!({ "exe": exe, "cwd": root })).unwrap(),
+            )
+            .unwrap();
+            let profile = crate::types::ServiceProfile {
+                id: id.into(),
+                name: id.into(),
+                base_url: "http://127.0.0.1:18081".into(),
+                install_dir: root.to_string_lossy().into(),
+                python_path: String::new(),
+                config_path: cfg_path.to_string_lossy().into(),
+                managed: true,
+            };
+            state
+                .database
+                .lock()
+                .unwrap()
+                .execute(
+                    "INSERT INTO local_installations VALUES(?1,?2,?3,?4)",
+                    rusqlite::params![
+                        profile.id,
+                        serde_json::to_string(&profile).unwrap(),
+                        serde_json::to_string(&profile).unwrap(),
+                        now() as i64
+                    ],
+                )
+                .unwrap();
+        };
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+
+        // 1. Control/terminal runtime with no local engine/ and a concrete shape exe profile.
+        let concrete_root = temp.path().join("terminal-concrete");
+        fs::create_dir_all(&concrete_root).unwrap();
+        register("p-concrete", &concrete_root, &q4_exe.to_string_lossy());
+        let selected = crate::component_engine::with_components_dir(&components, || {
+            rt.block_on(resolve_release_download_asset(
+                &state,
+                concrete_root.to_str().unwrap(),
+                None,
+            ))
+            .unwrap()
+        });
+        assert_eq!(selected.variant, "cuda13");
+
+        // 2. Control/terminal runtime with no local engine/ and a component:strata-q4-lite profile.
+        let ref_root = temp.path().join("terminal-ref");
+        fs::create_dir_all(&ref_root).unwrap();
+        register("p-ref", &ref_root, "component:strata-q4-lite");
+        let selected = crate::component_engine::with_components_dir(&components, || {
+            rt.block_on(resolve_release_download_asset(
+                &state,
+                ref_root.to_str().unwrap(),
+                None,
+            ))
+            .unwrap()
+        });
+        assert_eq!(selected.variant, "cuda13");
+
+        // 3. Control/terminal runtime (strata.py + strata_control/) with no local engine/ and no profile.
+        let control_root = temp.path().join("terminal-control");
+        fs::create_dir_all(control_root.join("strata_control")).unwrap();
+        fs::write(control_root.join("strata.py"), b"# control").unwrap();
+        let selected = crate::component_engine::with_components_dir(&components, || {
+            rt.block_on(resolve_release_download_asset(
+                &state,
+                control_root.to_str().unwrap(),
+                None,
+            ))
+            .unwrap()
+        });
+        assert_eq!(selected.variant, "cuda13");
+
+        // 4. Local unrecognised BUILD.json still blocks auto-matching even when components has CUDA 13.
+        let sycl_root = temp.path().join("local-sycl");
+        fs::create_dir_all(sycl_root.join("engine-cuda12")).unwrap();
+        fs::write(
+            sycl_root.join("engine-cuda12/BUILD.json"),
+            br#"{"backend":"sycl"}"#,
+        )
+        .unwrap();
+        let result = crate::component_engine::with_components_dir(&components, || {
+            rt.block_on(resolve_release_download_asset(
+                &state,
+                sycl_root.to_str().unwrap(),
+                None,
+            ))
+        });
+        assert!(result.is_err());
         assert_readonly(&state, &info);
     }
 

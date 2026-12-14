@@ -596,14 +596,23 @@ fn host_platform() -> Option<&'static str> {
     engine_package::this_release_install_platform()
 }
 
-fn variant(root: &Path) -> Option<&'static str> {
-    variant_for(root, host_platform()?)
+enum LocalVariant {
+    Known(&'static str),
+    UnrecognisedLocalBuild,
+    Absent,
 }
 
-fn variant_for(root: &Path, platform: &str) -> Option<&'static str> {
+fn local_engine_variant_for(root: &Path, platform: &str) -> LocalVariant {
+    let mut saw_metadata = false;
+    let mut inspect = |dir: &Path| -> Option<&'static str> {
+        if dir.join("BUILD.json").is_file() || dir.join("engine-component.json").is_file() {
+            saw_metadata = true;
+        }
+        directory_variant_for(dir, platform)
+    };
     for directory in crate::discovery::known_engine_dir_names() {
-        if let Some(value) = directory_variant_for(&root.join(directory), platform) {
-            return Some(value);
+        if let Some(value) = inspect(&root.join(directory)) {
+            return LocalVariant::Known(value);
         }
     }
     if let Ok(entries) = fs::read_dir(root) {
@@ -615,10 +624,105 @@ fn variant_for(root: &Path, platform: &str) -> Option<&'static str> {
             }
             let path = entry.path();
             if path.is_dir() && !path.is_symlink() {
-                if let Some(value) = directory_variant_for(&path, platform) {
-                    return Some(value);
+                if let Some(value) = inspect(&path) {
+                    return LocalVariant::Known(value);
                 }
             }
+        }
+    }
+    if saw_metadata {
+        LocalVariant::UnrecognisedLocalBuild
+    } else {
+        LocalVariant::Absent
+    }
+}
+
+#[cfg(test)]
+fn variant(root: &Path) -> Option<&'static str> {
+    variant_for_profiles_in(
+        root,
+        &[],
+        crate::component_engine::components_dir().as_deref(),
+        host_platform()?,
+    )
+}
+
+fn push_unique_variant(found: &mut Vec<&'static str>, variant: Option<&'static str>) {
+    if let Some(variant) = variant {
+        if !found.contains(&variant) {
+            found.push(variant);
+        }
+    }
+}
+
+pub(super) fn variant_for_profiles_in(
+    root: &Path,
+    profiles: &[ServiceProfile],
+    components: Option<&Path>,
+    platform: &str,
+) -> Option<&'static str> {
+    match local_engine_variant_for(root, platform) {
+        LocalVariant::Known(value) => return Some(value),
+        LocalVariant::UnrecognisedLocalBuild => return None,
+        LocalVariant::Absent => {}
+    }
+    let mut found: Vec<&'static str> = Vec::new();
+    for profile in profiles {
+        let Ok(config) = storage::read(profile) else {
+            continue;
+        };
+        let Some(exe) = config["exe"].as_str() else {
+            continue;
+        };
+        if crate::component_engine::is_reference(exe) {
+            if let Ok(engine) =
+                crate::component_engine::resolve_with_components(exe, &config, components, platform)
+            {
+                if let Some(dir) = engine.exe.parent() {
+                    push_unique_variant(&mut found, directory_variant_for(dir, platform));
+                }
+            }
+        } else if let Ok(cwd) = super::config_cwd(profile, &config) {
+            let executable = super::resolve(&cwd, exe);
+            if crate::component_engine::is_installed_component_exe_in(
+                &executable,
+                components,
+                Some(root),
+            ) {
+                if let Some(dir) = executable.parent() {
+                    push_unique_variant(&mut found, directory_variant_for(dir, platform));
+                }
+            }
+        }
+    }
+    if found.len() == 1 {
+        return Some(found[0]);
+    }
+    if found.len() > 1 {
+        return None;
+    }
+    if crate::component_engine::is_control_root(root) {
+        if let Some(engine) = crate::component_engine::control_engine_in(root, components, platform)
+        {
+            if let Some(dir) = engine.exe.parent() {
+                if let Some(variant) = directory_variant_for(dir, platform) {
+                    return Some(variant);
+                }
+            }
+        }
+        for shape in crate::component_engine::KNOWN_SHAPES {
+            if let Ok(crate::component_engine::ShapeEngineStatus::Installed { exe, .. }) =
+                crate::component_engine::installed_shape_engine_for_runtime_in(
+                    root, components, shape, None, platform,
+                )
+            {
+                if let Some(dir) = exe.parent() {
+                    push_unique_variant(&mut found, directory_variant_for(dir, platform));
+                }
+            }
+        }
+        if found.len() == 1 {
+            return Some(found[0]);
         }
     }
     None
@@ -674,8 +778,14 @@ pub(super) fn directory_variant(directory: &Path) -> Option<&'static str> {
 }
 
 fn directory_variant_for(directory: &Path, platform: &str) -> Option<&'static str> {
-    let build: Value =
-        serde_json::from_slice(&fs::read(directory.join("BUILD.json")).ok()?).ok()?;
+    let bytes = match fs::read(directory.join("BUILD.json")) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            fs::read(directory.join("engine-component.json")).ok()?
+        }
+        Err(_) => return None,
+    };
+    let build: Value = serde_json::from_slice(&bytes).ok()?;
     build_variant(&build, platform)
 }
 
@@ -726,12 +836,30 @@ fn build_variant(build: &Value, platform: &str) -> Option<&'static str> {
         _ => None,
     }
 }
+#[cfg(test)]
 fn choose_asset(
     info: &RuntimeUpdateInfo,
     root: &Path,
     requested: Option<&str>,
 ) -> Result<RuntimeReleaseAsset, String> {
     choose_asset_with(info, root, requested, &gpu_select::probe_host)
+}
+
+pub(super) fn choose_asset_for_profiles_in(
+    info: &RuntimeUpdateInfo,
+    root: &Path,
+    profiles: &[ServiceProfile],
+    components: Option<&Path>,
+    requested: Option<&str>,
+) -> Result<RuntimeReleaseAsset, String> {
+    choose_asset_with_profiles_in(
+        info,
+        root,
+        profiles,
+        components,
+        requested,
+        &gpu_select::probe_host,
+    )
 }
 
 /// Platform of a release's installable packages (legacy ZIPs are Windows).
@@ -742,16 +870,35 @@ fn release_platform(info: &RuntimeUpdateInfo) -> Option<&'static str> {
         .or_else(host_platform)
 }
 
+#[cfg(test)]
 fn choose_asset_with(
     info: &RuntimeUpdateInfo,
     root: &Path,
     requested: Option<&str>,
     probe: &dyn Fn() -> gpu_select::GpuProbe,
 ) -> Result<RuntimeReleaseAsset, String> {
+    choose_asset_with_profiles_in(
+        info,
+        root,
+        &[],
+        crate::component_engine::components_dir().as_deref(),
+        requested,
+        probe,
+    )
+}
+
+fn choose_asset_with_profiles_in(
+    info: &RuntimeUpdateInfo,
+    root: &Path,
+    profiles: &[ServiceProfile],
+    components: Option<&Path>,
+    requested: Option<&str>,
+    probe: &dyn Fn() -> gpu_select::GpuProbe,
+) -> Result<RuntimeReleaseAsset, String> {
     let platform = release_platform(info).ok_or(
         "此平台没有可安装的官方引擎包 / This platform has no installable official engine package",
     )?;
-    let previous = variant_for(root, platform);
+    let previous = variant_for_profiles_in(root, profiles, components, platform);
     let asset = if let Some(name) = requested {
         info.assets.iter().find(|a| a.name == name).cloned()
     } else if platform == "linux-x86_64" && previous.is_none_or(|v| v == HIP_MULTI) {
@@ -1824,6 +1971,9 @@ pub(super) fn profiles(state: &RuntimeState, root: &Path) -> Result<Vec<ServiceP
                 return false;
             };
             let exe = super::resolve(&cwd, exe);
+            if crate::component_engine::is_installed_component_exe(&exe, None) {
+                return false;
+            }
             exe.parent()
                 .and_then(|dir| dunce::canonicalize(dir).ok())
                 .is_some_and(|dir| dir.starts_with(root))
@@ -2197,6 +2347,9 @@ fn engine_directories(
             }
             let cwd = super::config_cwd(profile, &config)?;
             let executable = super::resolve(&cwd, exe);
+            if crate::component_engine::is_installed_component_exe(&executable, Some(root)) {
+                continue;
+            }
             let parent = executable.parent().ok_or("配置的引擎路径没有父目录")?;
             let parent =
                 dunce::canonicalize(parent).map_err(|_| "配置引擎目录不存在，不能安全替换")?;
@@ -2591,9 +2744,23 @@ async fn execute(state: Arc<RuntimeState>, j: &mut Journal) -> Result<String, St
             _ => {
                 let (info, root, name) =
                     (info.clone(), j.install_dir.clone(), j.asset_name.clone());
-                tokio::task::spawn_blocking(move || choose_asset(&info, &root, name.as_deref()))
-                    .await
-                    .map_err(|e| e.to_string())??
+                let components = crate::component_engine::components_dir();
+                let associated_for_asset = if j.new_install {
+                    Vec::new()
+                } else {
+                    profiles(&state, &j.install_dir).unwrap_or_default()
+                };
+                tokio::task::spawn_blocking(move || {
+                    choose_asset_for_profiles_in(
+                        &info,
+                        &root,
+                        &associated_for_asset,
+                        components.as_deref(),
+                        name.as_deref(),
+                    )
+                })
+                .await
+                .map_err(|e| e.to_string())??
             }
         })
     };
@@ -4910,5 +5077,125 @@ mod tests {
             )
             .unwrap();
         assert!(profiles(&state, &root).unwrap().is_empty());
+
+        // Concrete component and shape engine exe paths are skipped like component references.
+        let components = temp.path().join("components");
+        let q4_pkg = components.join("shapes/q4_lite/engine/0.1.77-windows-x86_64-cuda-cuda13");
+        fs::create_dir_all(&q4_pkg).unwrap();
+        let q4_exe = q4_pkg.join("strata.exe");
+        fs::write(&q4_exe, b"engine").unwrap();
+        fs::write(
+            q4_pkg.join("engine-component.json"),
+            json!({
+                "schema_version": 2,
+                "id": "strata-q4-lite",
+                "name": "strata-q4-lite",
+                "shape": "q4_lite",
+                "version": "0.1.77",
+                "platform": crate::component_engine::host_platform(),
+                "backend": "cuda",
+                "entrypoint": "strata.exe",
+                "variant": "cuda13",
+                "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let std_pkg = components.join("engine/0.1.73-windows-x86_64-cuda-cuda13");
+        fs::create_dir_all(&std_pkg).unwrap();
+        let std_exe = std_pkg.join("strata.exe");
+        fs::write(&std_exe, b"engine").unwrap();
+        fs::write(
+            std_pkg.join("engine-component.json"),
+            json!({
+                "schema_version": 2,
+                "id": "strata-engine",
+                "version": "0.1.73",
+                "platform": crate::component_engine::host_platform(),
+                "backend": "cuda",
+                "entrypoint": "strata.exe",
+                "variant": "cuda13",
+                "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let managed_pkg =
+            root.join("components/shapes/q4_lite/engine/0.1.77-windows-x86_64-cuda-cuda13");
+        fs::create_dir_all(&managed_pkg).unwrap();
+        let managed_exe = managed_pkg.join("strata.exe");
+        fs::write(&managed_exe, b"engine").unwrap();
+        fs::write(
+            managed_pkg.join("engine-component.json"),
+            json!({
+                "schema_version": 2,
+                "id": "strata-q4-lite",
+                "name": "strata-q4-lite",
+                "shape": "q4_lite",
+                "version": "0.1.77",
+                "platform": crate::component_engine::host_platform(),
+                "backend": "cuda",
+                "entrypoint": "strata.exe",
+                "variant": "cuda13",
+                "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let concrete_profiles = vec![
+            make_profile("q4-concrete", &q4_exe.to_string_lossy()),
+            make_profile("std-concrete", &std_exe.to_string_lossy()),
+            make_profile("managed-concrete", &managed_exe.to_string_lossy()),
+        ];
+        crate::component_engine::with_components_dir(&components, || {
+            let dirs = engine_directories(&root, &asset, &concrete_profiles).unwrap();
+            assert_eq!(dirs, vec![PathBuf::from("engine")]);
+        });
+
+        // Ordinary external runtime engine outside `root` must still be rejected.
+        let external_dir = other.join("engine");
+        fs::create_dir_all(&external_dir).unwrap();
+        let external_exe = external_dir.join("strata.exe");
+        fs::write(&external_exe, b"engine").unwrap();
+        let ext_profile = make_profile("external-exe", &external_exe.to_string_lossy());
+        let error = crate::component_engine::with_components_dir(&components, || {
+            engine_directories(&root, &asset, &[ext_profile]).unwrap_err()
+        });
+        assert!(error.contains("引擎在所选运行环境目录之外"), "{error}");
+
+        // Concrete component exe in another runtime's profile must not associate with `root` even if
+        // `root` were a parent of `components`.
+        let other_comp_cfg = other.join("other-comp.json");
+        fs::write(
+            &other_comp_cfg,
+            serde_json::to_vec(&json!({"exe": std_exe, "cwd": other})).unwrap(),
+        )
+        .unwrap();
+        let other_comp_profile = ServiceProfile {
+            id: "other-comp".into(),
+            name: "other-comp".into(),
+            base_url: "http://127.0.0.1:18083".into(),
+            install_dir: other.to_string_lossy().into(),
+            python_path: String::new(),
+            config_path: other_comp_cfg.to_string_lossy().into(),
+            managed: true,
+        };
+        state
+            .database
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO local_installations VALUES(?1,?2,?3,?4)",
+                params![
+                    other_comp_profile.id,
+                    serde_json::to_string(&other_comp_profile).unwrap(),
+                    serde_json::to_string(&other_comp_profile).unwrap(),
+                    now() as i64
+                ],
+            )
+            .unwrap();
+        crate::component_engine::with_components_dir(&components, || {
+            assert!(profiles(&state, &components).unwrap().is_empty());
+        });
     }
 }

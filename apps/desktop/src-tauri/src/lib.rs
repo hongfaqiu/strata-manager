@@ -1297,6 +1297,7 @@ async fn resolve_runtime_zip_asset(
         Err(error) if error.code == "unknown_method" => {
             Err("当前后台不支持自动匹配更新包，请更新管理器后台或手动选择包".into())
         }
+        Err(error) if error.code == "runtime_operation" => Err(error.message),
         Err(error) => Err(error.to_string()),
     }
 }

@@ -166,18 +166,22 @@ pub(super) fn migrate(
         None
     } else {
         let exe = resolve(&cwd, raw_exe);
-        let engine = target_engine(source, &exe, target)?;
-        let build = read_build(&engine)?;
-        if let Some(old) = exe.parent().and_then(release_zip::directory_variant) {
-            let new =
-                release_zip::directory_variant(&engine).ok_or("目标引擎类型无法识别，未切换")?;
-            if !release_zip::variant_compatible(old, new) {
-                return Err(format!(
-                    "目标运行环境的引擎类型（{new}）与此配置使用的（{old}）不同，未切换"
-                ));
+        if crate::component_engine::is_installed_component_exe(&exe, None) {
+            None
+        } else {
+            let engine = target_engine(source, &exe, target)?;
+            let build = read_build(&engine)?;
+            if let Some(old) = exe.parent().and_then(release_zip::directory_variant) {
+                let new = release_zip::directory_variant(&engine)
+                    .ok_or("目标引擎类型无法识别，未切换")?;
+                if !release_zip::variant_compatible(old, new) {
+                    return Err(format!(
+                        "目标运行环境的引擎类型（{new}）与此配置使用的（{old}）不同，未切换"
+                    ));
+                }
             }
+            Some((engine, build))
         }
-        Some((engine, build))
     };
     let mut out = config.clone();
     let obj = out.as_object_mut().ok_or("配置不是对象")?;
@@ -1264,5 +1268,84 @@ mod tests {
         let error = migrate(&profile(&source), &config, &source, &target).unwrap_err();
         assert!(error.contains("运行环境根目录"), "{error}");
         assert!(error.contains("无法确定目标引擎目录"), "{error}");
+    }
+
+    #[test]
+    fn migration_keeps_concrete_component_engine_paths_and_rejects_external_runtime_exe() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("source");
+        let target = temp.path().join("target");
+        let components = temp.path().join("components");
+        let other = temp.path().join("other");
+        let platform = crate::component_engine::host_platform();
+        fs::create_dir_all(source.join("packs/tok")).unwrap();
+        fs::write(source.join("packs/tok/vocab.json"), "{}").unwrap();
+        fs::create_dir_all(source.join("models")).unwrap();
+        fs::write(source.join("models/v.gguf"), b"v").unwrap();
+        fs::write(source.join("models/mm.gguf"), b"mm").unwrap();
+        fs::create_dir_all(&target).unwrap();
+        let source = dunce::canonicalize(source).unwrap();
+        let target = dunce::canonicalize(target).unwrap();
+
+        let q4_pkg = components
+            .join("shapes/q4_lite/engine")
+            .join(format!("0.1.77-{platform}-cuda-cuda13"));
+        fs::create_dir_all(&q4_pkg).unwrap();
+        let q4_exe = q4_pkg.join(exe_name("strata"));
+        let q4_vision = q4_pkg.join(exe_name("strata-vision"));
+        fs::write(&q4_exe, b"engine").unwrap();
+        fs::write(&q4_vision, b"vision").unwrap();
+        fs::write(
+            q4_pkg.join("engine-component.json"),
+            json!({
+                "schema_version": 2,
+                "id": "strata-q4-lite",
+                "name": "strata-q4-lite",
+                "shape": "q4_lite",
+                "version": "0.1.77",
+                "platform": platform,
+                "backend": "cuda",
+                "entrypoint": exe_name("strata"),
+                "variant": "cuda13",
+                "files": []
+            })
+            .to_string(),
+        )
+        .unwrap();
+
+        let lib_dirs = vec![q4_pkg.to_string_lossy().into_owned()];
+        let config = json!({
+            "exe": q4_exe,
+            "cwd": source,
+            "lib_dirs": lib_dirs,
+            "tokenizer": "packs/tok",
+            "log": "strata.log",
+            "vision": {
+                "exe": q4_vision,
+                "model": "models/v.gguf",
+                "mmproj": "models/mm.gguf",
+            }
+        });
+        crate::component_engine::with_components_dir(&components, || {
+            let out = migrate(&profile(&source), &config, &source, &target).unwrap();
+            assert_eq!(out["exe"], json!(q4_exe));
+            assert_eq!(out["lib_dirs"], json!(lib_dirs));
+            assert_eq!(out["vision"]["exe"], json!(q4_vision));
+            assert_eq!(out["cwd"], json!(target));
+            assert_eq!(out["log"], json!(target.join("strata.log")));
+
+            // Ordinary external runtime engine must still be rejected.
+            let ext_dir = other.join("engine");
+            fs::create_dir_all(&ext_dir).unwrap();
+            let ext_exe = ext_dir.join(exe_name("strata"));
+            fs::write(&ext_exe, b"engine").unwrap();
+            let ext_cfg = json!({
+                "exe": ext_exe,
+                "cwd": source,
+                "tokenizer": "packs/tok",
+            });
+            let error = migrate(&profile(&source), &ext_cfg, &source, &target).unwrap_err();
+            assert!(error.contains("此配置使用运行环境之外的引擎"), "{error}");
+        });
     }
 }
