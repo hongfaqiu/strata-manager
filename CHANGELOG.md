@@ -5,6 +5,18 @@ Maintain both languages for each version. Move unreleased changes into the actua
 
 ## [Unreleased]
 
+## [0.2.66] - 2026-12-14
+
+### 中文
+
+- **新增意大利语界面（#285）**：设置里的界面语言多了「Italiano」，全部 776 条界面文案都有意大利语版本，引导页、聊天渲染、Arena 排行、调优、API 用量、视觉支持等按语言分列的文案也一并补齐，这些页面不会再有英文夹在意大利语界面里。#285 的作者愿意帮忙校对，译文目前还没经过意大利母语者审过，后续有修正会跟进。还有两处暂时仍显示英文：macOS 版本提示弹窗，以及 Windows 安装器的语言列表，这两项留作单独的后续改动。
+- Mac 引擎仍固定 0.1.47。
+
+### English
+
+- **Italian interface language added (#285)**: the interface language setting now offers "Italiano" with all 776 interface strings translated, and the per-language tables (onboarding, chat rendering, arena leaderboard, tuning, API usage, vision notices) are filled in too, so those screens no longer fall back to English inside an Italian UI. The author of #285 offered to review it: the translation has not yet been checked by a native speaker, and we will follow up with corrections. Two places still show English for now: the macOS-version notice dialog and the Windows installer's language list; both are separate follow-ups.
+- The Mac engine stays pinned at 0.1.47.
+
 ## [0.2.65] - 2026-12-13
 
 ### 中文
