@@ -46,11 +46,12 @@ const confirm=async page=>{
   await page.locator('[role="dialog"]').waitFor({state:'hidden'});
 };
 try {
-  const cases=[['en-US','en'],['zh-CN','zh-CN'],['zh-TW','zh-TW'],['ja-JP','ja'],['ko-KR','ko'],['de-DE','de'],['fr-FR','fr'],['es-ES','es'],['pt-BR','pt'],['ru-RU','ru'],['ar-SA','en'],['C.UTF-8','en']];
+  const cases=[['en-US','en'],['zh-CN','zh-CN'],['zh-TW','zh-TW'],['ja-JP','ja'],['ko-KR','ko'],['de-DE','de'],['fr-FR','fr'],['es-ES','es'],['pt-BR','pt'],['ru-RU','ru'],['it-IT','it'],['ar-SA','en'],['C.UTF-8','en']];
   for(const [nativeLocale,expected] of cases) await run('system-'+nativeLocale,'locale='+encodeURIComponent(nativeLocale),async page=>{
     await language(page,expected);
     await page.getByRole('dialog').waitFor();
     assert.equal(await page.evaluate(()=>window.__fixture.store.settings.languagePreference),'system');
+    if(expected==='it') await page.getByRole('dialog').getByText('Scegli la lingua',{exact:true}).waitFor();
     if(expected==='en') await page.getByRole('dialog').getByText('Choose your language',{exact:true}).waitFor();
     if(['en','ja','de'].includes(expected)) await page.screenshot({path:resolve(output,'first-launch-'+expected+'.png')});
     await confirm(page);
