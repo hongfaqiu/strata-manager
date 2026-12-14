@@ -16,7 +16,7 @@ export interface OrcaCopy {
   second: string; iq3m: string; unvalidated: (quant: string) => string; gsq: string; foreign: string;
 }
 
-export const orcaCopy: Record<AppLanguage, OrcaCopy> = {
+const translatedOrcaCopy: Record<Exclude<AppLanguage, 'it'>, OrcaCopy> = {
   'zh-CN': {
     title: '导入 OrcaRouter 去审查模型', badge: '社区兼容 · 非官方菜单 · 仅文本',
     intro: 'OrcaRouter 发布的 Qwen3.8-Flash-Next Uncensored IQ3_XXS（2 个分片，共 85.20 GB）。Strata 官方安装菜单不含此模型，Manager 按上游 ORCA.md 的手动兼容流程打包并生成配置。',
@@ -248,3 +248,6 @@ export const orcaCopy: Record<AppLanguage, OrcaCopy> = {
     gsq: 'Это официальный файл GSQ-RCO. Подготовьте его из каталога выше.', foreign: 'Это не часть GGUF OrcaRouter Qwen3.8-Flash-Next Uncensored.',
   },
 };
+
+// The Italian starter covers the primary model flows; this specialist dialog falls back to English.
+export const orcaCopy: Record<AppLanguage, OrcaCopy> = {...translatedOrcaCopy, it: translatedOrcaCopy.en};
