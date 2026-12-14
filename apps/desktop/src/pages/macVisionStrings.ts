@@ -11,7 +11,14 @@ const rows = {
 } satisfies Record<string, Row>;
 export type MacVisionTextKey = keyof typeof rows;
 const codes: readonly AppLanguage[] = ['zh-CN', 'en', 'zh-TW', 'ja', 'ko', 'de', 'fr', 'es', 'pt', 'ru'];
+const italian: Record<MacVisionTextKey, string> = {
+  "mvTitle": "L’input di immagini richiede macOS {v}+",
+  "mvBody": "Su questo Mac non è possibile leggere immagini. La chat di testo funziona.",
+  "mvThisMac": "Questo Mac",
+  "mvNeeded": "Richiesto"
+};
 export function macVisionText(language: AppLanguage, key: MacVisionTextKey, version = ''): string {
+  if (language === 'it') return italian[key].replace('{v}', version);
   const index = codes.indexOf(language);
   return rows[key][index < 0 ? 1 : index]!.replace('{v}', version);
 }
