@@ -327,18 +327,47 @@ fn expected_config_file(intent: &SetupIntent) -> Option<String> {
 
 fn context(value: &Value) -> Option<u32> {
     let args = value.get("args")?.as_array()?;
-    // Most families write `--max-context`; Ling-3.2-Air writes `--ctx` (`ling32_engine_args`).
-    // Keep the single-and-unique rule across both flags.
+    // Most families write `--max-context`; Ling-3.2-Air writes `--ctx` (`ling32_engine_args`) and
+    // the strata-q4-lite shape engine writes `--max-ctx`, so counting only the first two made every
+    // Qwen4 q4-lite config read as "no context" and never auto-register. Keep the single-and-unique
+    // rule across all three flags: duplicates or mixes stay unreliable (None).
     let indices: Vec<_> = args
         .iter()
         .enumerate()
-        .filter(|(_, arg)| matches!(arg.as_str(), Some("--max-context" | "--ctx")))
+        .filter(|(_, arg)| matches!(arg.as_str(), Some("--max-context" | "--max-ctx" | "--ctx")))
         .map(|(index, _)| index)
         .collect();
     if indices.len() != 1 {
         return None;
     }
     args.get(indices[0] + 1)?.as_str()?.parse().ok()
+}
+
+/// Whether a config turns picture reading on, in either of the two shapes setup.py writes: a
+/// top-level `vision` object, or (the Qwen4 strata-q4-lite shape engine) a `--vision <path>` pair in
+/// `args`. A following token that is absent, starts with `-`, or is an on/off switch word (DeepSeek-V4.1
+/// writes `--vision on|off`) does not count, so an `off` config still reads as images off.
+fn images_enabled(value: &Value) -> bool {
+    if value.get("vision").is_some_and(Value::is_object) {
+        return true;
+    }
+    let Some(args) = value.get("args").and_then(Value::as_array) else {
+        return false;
+    };
+    args.windows(2).any(|pair| {
+        pair[0].as_str() == Some("--vision")
+            && pair[1]
+                .as_str()
+                .is_some_and(|path| !path.is_empty() && !path.starts_with('-'))
+            && !matches!(
+                pair[1]
+                    .as_str()
+                    .unwrap_or_default()
+                    .to_ascii_lowercase()
+                    .as_str(),
+                "off" | "no" | "false" | "0"
+            )
+    })
 }
 
 fn checked_config(path: &Path) -> Result<Value, String> {
@@ -363,7 +392,7 @@ fn compatible(value: &Value, intent: &SetupIntent) -> bool {
         .zip(expected)
         .is_some_and(|(name, expected)| name.eq_ignore_ascii_case(&expected))
         && context(value) == Some(intent.context)
-        && value.get("vision").is_some_and(Value::is_object) == intent.images
+        && images_enabled(value) == intent.images
 }
 
 fn context_label(tokens: Option<u32>) -> String {
@@ -435,7 +464,7 @@ fn snapshot_differences(
             context_label(Some(intent.context)),
         );
     }
-    let current_images = existing.get("vision").is_some_and(Value::is_object);
+    let current_images = images_enabled(existing);
     if current_images != intent.images {
         push(
             "images",
@@ -556,6 +585,36 @@ fn asset_check(value: &Value, root: &Path) -> Result<(), String> {
     for name in ["vocab.json", "merges.txt", "token_type.json"] {
         if !resolve(tokenizer).join(name).is_file() {
             return Err(format!("tokenizer缺少{name}"));
+        }
+    }
+    // A Qwen4 q4-lite config carries its picture reader as `--vision <path>` in `args` instead of a
+    // top-level `vision` object, so check that file the same way (non-empty regular file). Switch-word
+    // values (`--vision off`) are not paths and are skipped.
+    {
+        let vision_args = value
+            .get("args")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        for pair in vision_args.windows(2) {
+            if pair[0].as_str() != Some("--vision") {
+                continue;
+            }
+            let path = pair[1].as_str().filter(|path| {
+                !path.is_empty()
+                    && !path.starts_with('-')
+                    && !matches!(
+                        path.to_ascii_lowercase().as_str(),
+                        "off" | "no" | "false" | "0"
+                    )
+            });
+            if let Some(path) = path {
+                if !fs::metadata(resolve(path))
+                    .is_ok_and(|metadata| metadata.is_file() && metadata.len() > 0)
+                {
+                    return Err("图片文件不完整".into());
+                }
+            }
         }
     }
     if let Some(vision) = value.get("vision").and_then(Value::as_object) {
@@ -686,7 +745,7 @@ fn find_and_register(
                         context(value)
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "?".into()),
-                        if value.get("vision").is_some_and(Value::is_object) {
+                        if images_enabled(&value) {
                             " · images"
                         } else {
                             ""
@@ -1621,7 +1680,7 @@ sys.exit(spec.get('exit',0))
                 Some(expected_file)
             );
             assert_eq!(expected_model_name(&intent).as_deref(), Some(expected_name));
-            // Upstream writes --max-context for every Qwen4 build (qwen4_family.metal_engine_args and gguf_engine_args).
+            // Upstream writes --max-context for most Qwen4 builds; the strata-q4-lite shape engine writes --max-ctx (see context()).
             let cfg = json!({
                 "model_name": expected_name,
                 "args": ["--max-context", "32768"]
@@ -1766,5 +1825,143 @@ sys.exit(spec.get('exit',0))
             "expected component engine refusal, got: {}",
             err.2
         );
+    }
+
+    #[test]
+    fn qwen4_q4_lite_max_ctx_and_vision_flag_are_recognised() {
+        // The strata-q4-lite shape engine writes `--max-ctx <n>` and `--vision <path>` in `args`,
+        // with no top-level `vision` object (#291). context()/compatible() must read both forms.
+        let base_profile = ServiceProfile {
+            id: "p".into(),
+            name: "qwen4".into(),
+            base_url: "http://127.0.0.1:8080".into(),
+            install_dir: "/tmp/strata".into(),
+            python_path: String::new(),
+            config_path: String::new(),
+            managed: true,
+        };
+        let intent = SetupIntent {
+            profile: base_profile.clone(),
+            family: "qwen4".into(),
+            quant: "Compact".into(),
+            context: 262144,
+            images: true,
+        };
+        let with_vision = json!({
+            "model_name": "qwen4-35b-a3b-compact",
+            "exe": "component:strata-q4-lite/strata-q4-lite",
+            "args": ["--model", "Qwen4-35B-A3B-Compact.strata", "--max-ctx", "262144", "--vision", "vision/mmproj.gguf"]
+        });
+        assert_eq!(context(&with_vision), Some(262144));
+        assert!(images_enabled(&with_vision));
+        assert!(compatible(&with_vision, &intent));
+
+        // Wrong context value must not be compatible.
+        let wrong_ctx = json!({
+            "model_name": "qwen4-35b-a3b-compact",
+            "args": ["--model", "Qwen4-35B-A3B-Compact.strata", "--max-ctx", "32768", "--vision", "vision/mmproj.gguf"]
+        });
+        assert!(!compatible(&wrong_ctx, &intent));
+
+        // images=true but no --vision flag: incompatible.
+        let no_vision = json!({
+            "model_name": "qwen4-35b-a3b-compact",
+            "args": ["--model", "Qwen4-35B-A3B-Compact.strata", "--max-ctx", "262144"]
+        });
+        assert!(!images_enabled(&no_vision));
+        assert!(!compatible(&no_vision, &intent));
+
+        // images=false but --vision present: incompatible.
+        let mut no_images_intent = intent.clone();
+        no_images_intent.images = false;
+        assert!(!compatible(&with_vision, &no_images_intent));
+
+        // DeepSeek-V4.1 style `--vision off` switch word must read as images off, not a path.
+        let vision_off = json!({
+            "model_name": "qwen4-35b-a3b-compact",
+            "args": ["--model", "Qwen4-35B-A3B-Compact.strata", "--max-ctx", "262144", "--vision", "off"]
+        });
+        assert!(!images_enabled(&vision_off));
+        let mut off_intent = intent.clone();
+        off_intent.images = false;
+        assert!(compatible(&vision_off, &off_intent));
+
+        // A value merely containing the substring must not count: --vision must be its own token.
+        let substring_only = json!({
+            "model_name": "qwen4-35b-a3b-compact",
+            "args": ["--model", "Qwen4-35B-A3B-Compact.strata--vision", "--max-ctx", "262144"]
+        });
+        assert!(!images_enabled(&substring_only));
+
+        // Exactly-one rule across all three spellings: duplicates or mixes stay unreliable.
+        assert_eq!(
+            context(&json!({ "args": ["--max-ctx", "262144", "--max-ctx", "32768"] })),
+            None
+        );
+        assert_eq!(
+            context(&json!({ "args": ["--max-ctx", "262144", "--max-context", "262144"] })),
+            None
+        );
+        assert_eq!(
+            context(&json!({ "args": ["--max-ctx", "262144", "--ctx", "262144"] })),
+            None
+        );
+
+        // Top-level `vision` object form keeps working (regression for the other shape).
+        let object_form = json!({
+            "model_name": "qwen4-35b-a3b-compact",
+            "vision": {"exe": "vision.exe", "model": "m.gguf", "mmproj": "mm.gguf"},
+            "args": ["--model", "Qwen4-35B-A3B-Compact.strata", "--max-ctx", "262144"]
+        });
+        assert!(images_enabled(&object_form));
+        assert!(compatible(&object_form, &intent));
+
+        // snapshot_differences uses the same判定: a q4-lite config with --vision shows no images diff
+        // against an images=true intent, and context agrees too.
+        let diffs = snapshot_differences(&with_vision, &intent, &[], &[]);
+        assert!(
+            diffs
+                .iter()
+                .all(|d| d.field != "images" && d.field != "context"),
+            "unexpected differences: {diffs:?}"
+        );
+
+        // asset_check: a --vision path that does not exist fails registration; an existing
+        // non-empty file passes that part (the missing engine/tokenizer errors are not reached
+        // first only when those prerequisites are satisfied, so use a full config here).
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("strata");
+        let tok = root.join("tokenizer");
+        fs::create_dir_all(&tok).unwrap();
+        for f in ["vocab.json", "merges.txt", "token_type.json"] {
+            fs::write(tok.join(f), b"{}").unwrap();
+        }
+        let model_file = root.join("Qwen4-35B-A3B-Compact.strata");
+        fs::write(&model_file, b"stub").unwrap();
+        let vision_file = root.join("vision").join("mmproj.gguf");
+        fs::create_dir_all(vision_file.parent().unwrap()).unwrap();
+        fs::write(&vision_file, b"stub").unwrap();
+        let missing_vision_cfg = json!({
+            "exe": "engine/strata.exe",
+            "cwd": root,
+            "tokenizer": tok,
+            "model_name": "qwen4-35b-a3b-compact",
+            "args": ["--model", model_file, "--max-ctx", "262144", "--vision", root.join("vision").join("missing.gguf")]
+        });
+        fs::create_dir_all(root.join("engine")).unwrap();
+        fs::write(root.join("engine").join("strata.exe"), b"stub").unwrap();
+        let err = asset_check(&missing_vision_cfg, &root).unwrap_err();
+        assert!(
+            err.contains("图片"),
+            "expected vision asset error, got: {err}"
+        );
+        let ok_vision_cfg = json!({
+            "exe": "engine/strata.exe",
+            "cwd": root,
+            "tokenizer": tok,
+            "model_name": "qwen4-35b-a3b-compact",
+            "args": ["--model", model_file, "--max-ctx", "262144", "--vision", vision_file]
+        });
+        assert!(asset_check(&ok_vision_cfg, &root).is_ok());
     }
 }
