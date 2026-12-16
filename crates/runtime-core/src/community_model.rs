@@ -32,6 +32,7 @@ const QWEN4_TOKENIZER_FILES: [&str; 4] = [
 ];
 /// What upstream's `strata_tokenizer.extract_hf` writes under `<pack>/tokenizer` that must exist after
 /// setup runs; `finish` refuses to register a config whose pack lacks them (#290).
+#[cfg(test)]
 const QWEN4_RUNTIME_TOKENIZER: [&str; 4] = [
     "vocab.json",
     "merges.txt",
