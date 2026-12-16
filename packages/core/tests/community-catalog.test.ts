@@ -266,6 +266,50 @@ describe('Qwen4, Qwen3.6 and Gyro community discovery + setup', () => {
     expect(q4Strata[0]!.risks).toEqual(['unverified', 'noGuardrails']);
     expect(communityDiskEstimate(q4Strata[0]!, 'Compact')).toMatchObject({ packGB: 0, mtpGB: 0 });
     expect(communityDiskEstimate(q4Strata[0]!, 'Compact').officialGB).toBeGreaterThan(12);
+    expect(q4Strata[0]!.quantInfo.Balanced!.files.map(f => f.path)).toEqual([
+      'Qwen4-35B-A3B-Balanced-abliterated.strata',
+      'Qwen4-35B-A3B-PLE-Q4.gguf',
+      'Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata',
+      'tokenizer/tokenizer.json',
+      'tokenizer/tokenizer_config.json',
+      'tokenizer/chat_template.jinja',
+      'tokenizer/generation_config.json',
+    ]);
+    // A repo carrying only tokenizer.json (the #290 case): the other three official files are
+    // filled in per file from Qwen's repo, at the tokenizer/ paths of the official repo.
+    const q4TokFallback = communityFromTree({ id: 'SC117/Qwen4-35B-A3B-abliterated-Strata', sha: REV }, [
+      { path: 'Qwen4-35B-A3B-Balanced-abliterated.strata', size: 22_636_199_936, lfs: { oid: sha(41), size: 22_636_199_936 } },
+      { path: 'Qwen4-35B-A3B-PLE-Q4.gguf', size: 11_520_226_288, lfs: { oid: '2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60', size: 11_520_226_288 } },
+      { path: 'tokenizer.json', size: 13_305_274, lfs: { oid: 'acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e', size: 13_305_274 } },
+    ]);
+    expect(q4TokFallback).toHaveLength(1);
+    expect(q4TokFallback[0]!.quantInfo.Balanced!.files.map(f => f.path)).toEqual([
+      'Qwen4-35B-A3B-Balanced-abliterated.strata',
+      'Qwen4-35B-A3B-PLE-Q4.gguf',
+      'tokenizer.json',
+      'tokenizer/tokenizer_config.json',
+      'tokenizer/chat_template.jinja',
+      'tokenizer/generation_config.json',
+    ]);
+    for (const file of q4TokFallback[0]!.quantInfo.Balanced!.files.slice(3)) {
+      expect(file).toMatchObject({ repo: 'Qwen/Qwen4-35B-A3B', revision: 'e45bb9529f2e6c3f4c2c91984926a3e1619f296d' });
+      expect(file.sha256).toMatch(/^[0-9a-f]{64}$/);
+    }
+    // A repo carrying all four keeps its own files (no official stand-ins).
+    const q4TokRepo = communityFromTree({ id: 'someone/Qwen4-35B-A3B-Strata', sha: REV }, [
+      { path: 'Qwen4-35B-A3B-Balanced-abliterated.strata', size: 22_636_199_936, lfs: { oid: sha(41), size: 22_636_199_936 } },
+      { path: 'Qwen4-35B-A3B-PLE-Q4.gguf', size: 11_520_226_288, lfs: { oid: '2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60', size: 11_520_226_288 } },
+      { path: 'tokenizer/tokenizer.json', size: 13_305_274, lfs: { oid: 'acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e', size: 13_305_274 } },
+      { path: 'tokenizer/tokenizer_config.json', size: 8_645, lfs: { oid: '316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9', size: 8_645 } },
+      { path: 'tokenizer/chat_template.jinja', size: 11_897, lfs: { oid: '33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0', size: 11_897 } },
+      { path: 'tokenizer/generation_config.json', size: 201, lfs: { oid: 'fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc', size: 201 } },
+    ]);
+    expect(q4TokRepo).toHaveLength(1);
+    const repoTok = q4TokRepo[0]!.quantInfo.Balanced!.files.slice(2);
+    expect(repoTok.map(f => f.path)).toEqual([
+      'tokenizer/tokenizer.json', 'tokenizer/tokenizer_config.json', 'tokenizer/chat_template.jinja', 'tokenizer/generation_config.json',
+    ]);
+    expect(repoTok.every(f => !f.repo)).toBe(true);
 
     const ornithNeutral = communityFromTree({ id: 'ornith-ai/Ornith-1.5-35B-A3B-GGUF', sha: REV }, [
       { path: 'Ornith-1.5-35B-Q4_K_M.gguf', size: 21.7 * GB, lfs: { oid: sha(50), size: 21.7 * GB } },

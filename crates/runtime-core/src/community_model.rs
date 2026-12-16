@@ -21,6 +21,23 @@ use std::{
 pub const FAMILY_PREFIX: &str = "community:";
 const MAX_FILES: usize = 8;
 const MAX_VECTOR_BYTES: u64 = 64 * 1024 * 1024;
+/// The four Hugging Face tokenizer files of Qwen4-35B-A3B (upstream `qwen4_family.TOKENIZER_FILES`,
+/// Strata v0.2.31): setup.py's `qwen4_tokenizer_raw` needs all four (by pin) beside the model to build
+/// the runtime tokenizer under `own=True`, and `tokenizer.json` has no bundled fallback (#290).
+const QWEN4_TOKENIZER_FILES: [&str; 4] = [
+    "tokenizer.json",
+    "tokenizer_config.json",
+    "chat_template.jinja",
+    "generation_config.json",
+];
+/// What upstream's `strata_tokenizer.extract_hf` writes under `<pack>/tokenizer` that must exist after
+/// setup runs; `finish` refuses to register a config whose pack lacks them (#290).
+const QWEN4_RUNTIME_TOKENIZER: [&str; 4] = [
+    "vocab.json",
+    "merges.txt",
+    "tokenizer.json",
+    "chat_template.jinja",
+];
 /// A community model's shards together: anything under 1 GB cannot be a Flash-Next quantization.
 const MIN_TOTAL_BYTES: u64 = disk::GB;
 
@@ -99,7 +116,7 @@ fn local_file_name(
         return Ok(format!("Qwen3.8-Flash-Next-{}.gguf", request.quant));
     }
     if is_qwen4_strata_quant(&request.family, &request.quant) {
-        let name = repo_file_name_ext(&file.path, &[".strata", ".gguf", ".json"])?;
+        let name = repo_file_name_ext(&file.path, &[".strata", ".gguf", ".json", ".jinja"])?;
         if index == 0 {
             if is_official_qwen4_strata_name(&name) {
                 return Ok(format!(
@@ -117,7 +134,9 @@ fn local_file_name(
         if lower.ends_with(".strata") {
             return Ok(crate::disk::qwen4::MTP_FILE.0.into());
         }
-        return Ok("tokenizer.json".into());
+        // One of the four official HF tokenizer files: it lands under its canonical name beside the
+        // model file, where setup.py's qwen4_tokenizer_raw looks (the model folder itself, pin-checked).
+        return Ok(lower);
     }
     repo_file_name(&file.path)
 }
@@ -216,7 +235,7 @@ pub fn validate(request: &CommunitySetupRequest) -> Result<(), String> {
         return Err("社区模型分片数量无效".into());
     }
     if is_qwen4_strata_quant(&request.family, &request.quant) {
-        if !(2..=4).contains(&request.files.len()) {
+        if !(2..=7).contains(&request.files.len()) {
             return Err("Qwen4 .strata 社区模型需要主模型文件与 PLE-Q4 表".into());
         }
         let name0 = repo_file_name_ext(&request.files[0].path, &[".strata"])?;
@@ -266,9 +285,9 @@ pub fn validate(request: &CommunitySetupRequest) -> Result<(), String> {
             return Err(format!("{name1} 不是有效的 Qwen4 PLE-Q4 文件"));
         }
 
-        let (mut has_mtp, mut has_tok) = (false, false);
+        let (mut has_mtp, mut tokenizer_seen) = (false, [false; QWEN4_TOKENIZER_FILES.len()]);
         for file in &request.files[2..] {
-            let name = repo_file_name_ext(&file.path, &[".strata", ".json"])?;
+            let name = repo_file_name_ext(&file.path, &[".strata", ".json", ".jinja"])?;
             if !file.sha256.as_deref().is_some_and(|sha| is_hex(sha, 64)) {
                 return Err(format!("{name} 缺少 SHA-256，Manager 不下载无法校验的文件"));
             }
@@ -279,14 +298,25 @@ pub fn validate(request: &CommunitySetupRequest) -> Result<(), String> {
                     return Err(format!("{name} 不是有效的 Qwen4 MTP 附属文件"));
                 }
                 has_mtp = true;
-            } else if has_tok
-                || lower != "tokenizer.json"
-                || file.size == 0
-                || file.size > MAX_VECTOR_BYTES
-            {
-                return Err(format!("{name} 不是有效的 Qwen4 分词器文件"));
             } else {
-                has_tok = true;
+                // One of the four official HF tokenizer files, at most one copy of each, SHA-256
+                // required above: setup.py converts the runtime tokenizer from all four beside the
+                // model and cannot download any of them under --gguf-dir (#290). A request may
+                // still carry fewer than four for an older catalog; the finish step then refuses
+                // to register a pack whose runtime tokenizer was not built.
+                match QWEN4_TOKENIZER_FILES
+                    .iter()
+                    .position(|known| *known == lower.as_str())
+                {
+                    Some(slot)
+                        if !tokenizer_seen[slot]
+                            && file.size > 0
+                            && file.size <= MAX_VECTOR_BYTES =>
+                    {
+                        tokenizer_seen[slot] = true;
+                    }
+                    _ => return Err(format!("{name} 不是有效的 Qwen4 分词器文件")),
+                }
             }
         }
         if let Some(mmproj) = &request.mmproj {
@@ -786,9 +816,22 @@ elif cmd == "stash":
     print(f"official config kept aside: {generic}", flush=True)
 elif cmd == "finish":
     generic, target, name = rest[0], rest[1], rest[2]
+    tokenizer_dir = Path(rest[3]) if len(rest) > 3 and rest[3] else None
     cfg, stash, none = root / generic, root / (generic + ".community-stash"), root / (generic + ".community-none")
     if not cfg.exists():
         setup.fail(f"setup wrote no {generic}", "see the log above")
+    if tokenizer_dir is not None:
+        # Qwen4 .strata (#290): setup writes the config even when it could not build the runtime
+        # tokenizer (needs all four HF files beside the model; it cannot download them under
+        # --gguf-dir). Refuse to register such a pack: leave the official config as setup left it
+        # and stop with the reason named, instead of reporting a ready model that cannot start.
+        missing = [n for n in ("vocab.json", "merges.txt", "tokenizer.json", "chat_template.jinja")
+                   if not (tokenizer_dir / n).is_file()]
+        if missing:
+            setup.fail(f"the runtime tokenizer was not built in {tokenizer_dir} (missing: {', '.join(missing)})",
+                       "setup needs all four Hugging Face tokenizer files (tokenizer.json, tokenizer_config.json, "
+                       "chat_template.jinja, generation_config.json) beside the model file to convert the tokenizer; "
+                       "Manager downloads them with the model now - run the download again to fetch any that are missing")
     value = json.loads(cfg.read_text(encoding="utf-8-sig"))
     value["model_name"] = name
     value["log"] = str(root / (Path(target).stem + ".log"))
@@ -1001,6 +1044,16 @@ pub(crate) fn steps(
             prepared.setup_config.clone(),
             prepared.community_config.clone(),
             prepared.model_name.clone(),
+            // Qwen4 .strata packs must hold the converted runtime tokenizer (see HELPER finish, #290).
+            if is_strata {
+                prepared
+                    .pack_directory
+                    .join("tokenizer")
+                    .to_string_lossy()
+                    .into_owned()
+            } else {
+                String::new()
+            },
         ]),
     ]
 }
@@ -1165,7 +1218,8 @@ mod tests {
                 "finish",
                 "strata-iq3_s.json",
                 "strata-community-sc117-abliterated-iq3_s.json",
-                "community-sc117-abliterated-iq3_s"
+                "community-sc117-abliterated-iq3_s",
+                ""
             ]
         );
     }
@@ -1520,6 +1574,27 @@ mod tests {
                     repo: Some("Qwen/Qwen4-35B-A3B".into()),
                     revision: Some("e".repeat(40)),
                 },
+                CommunityFile {
+                    path: "tokenizer/tokenizer_config.json".into(),
+                    size: 8_645,
+                    sha256: Some(SHA.into()),
+                    repo: Some("Qwen/Qwen4-35B-A3B".into()),
+                    revision: Some("e".repeat(40)),
+                },
+                CommunityFile {
+                    path: "tokenizer/chat_template.jinja".into(),
+                    size: 11_897,
+                    sha256: Some(SHA.into()),
+                    repo: Some("Qwen/Qwen4-35B-A3B".into()),
+                    revision: Some("e".repeat(40)),
+                },
+                CommunityFile {
+                    path: "tokenizer/generation_config.json".into(),
+                    size: 201,
+                    sha256: Some(SHA.into()),
+                    repo: Some("Qwen/Qwen4-35B-A3B".into()),
+                    revision: Some("e".repeat(40)),
+                },
             ],
             mmproj: Some(CommunityFile {
                 path: "Qwen4-35B-A3B-Vision.strata".into(),
@@ -1558,6 +1633,34 @@ mod tests {
             .args
             .iter()
             .any(|a| a.contains("|tokenizer.json|Qwen/Qwen4-35B-A3B|")));
+        // All four HF tokenizer files land beside the model file under their canonical names,
+        // where setup.py's qwen4_tokenizer_raw looks for them (#290).
+        for known in QWEN4_TOKENIZER_FILES {
+            assert!(
+                ss[0].args.iter().any(|a| a.contains(&format!("|{known}|"))),
+                "fetch item for {known}"
+            );
+            assert_eq!(
+                local_file_name(
+                    &q4_strata_req,
+                    q4_strata_req
+                        .files
+                        .iter()
+                        .find(|f| f.path.ends_with(known))
+                        .unwrap(),
+                    // index >= 2 must not be the model/PLE slots: local_file_name only reads the
+                    // index for the first two files of a .strata request.
+                    2
+                )
+                .unwrap(),
+                known
+            );
+        }
+        // finish gets the pack's runtime tokenizer dir for a .strata request.
+        assert!(ss[3]
+            .args
+            .iter()
+            .any(|a| a.ends_with("packs/qwen4-35b-a3b-compact/tokenizer")));
         assert!(ss[0]
             .args
             .iter()
@@ -1656,5 +1759,194 @@ mod tests {
             .args
             .windows(2)
             .any(|w| w[0] == "--family" && w[1] == "ornith"));
+    }
+
+    fn q4_strata_request() -> CommunitySetupRequest {
+        let tok = |name: &str, size: u64| CommunityFile {
+            path: format!("tokenizer/{name}"),
+            size,
+            sha256: Some(SHA.into()),
+            repo: Some("Qwen/Qwen4-35B-A3B".into()),
+            revision: Some("e".repeat(40)),
+        };
+        CommunitySetupRequest {
+            slug: "sc117-abliterated-strata-qwen4".into(),
+            repo: "SC117/Qwen4-35B-A3B-abliterated-Strata".into(),
+            revision: "d".repeat(40),
+            family: "qwen4".into(),
+            quant: "Balanced".into(),
+            files: vec![
+                CommunityFile {
+                    path: "Qwen4-35B-A3B-Balanced-abliterated.strata".into(),
+                    size: 22_636_199_936,
+                    sha256: Some(SHA.into()),
+                    ..Default::default()
+                },
+                CommunityFile {
+                    path: "Qwen4-35B-A3B-PLE-Q4.gguf".into(),
+                    size: 11_520_226_288,
+                    sha256: Some(SHA.into()),
+                    ..Default::default()
+                },
+                tok("tokenizer.json", 13_305_274),
+                tok("tokenizer_config.json", 8_645),
+                tok("chat_template.jinja", 11_897),
+                tok("generation_config.json", 201),
+            ],
+            mmproj: None,
+            control_vector: None,
+        }
+    }
+
+    #[test]
+    fn qwen4_strata_tokenizer_whitelist() {
+        // The four official HF tokenizer files validate and land beside the model file.
+        validate(&q4_strata_request()).unwrap();
+        let req = q4_strata_request();
+        for (index, known) in QWEN4_TOKENIZER_FILES.iter().enumerate() {
+            assert_eq!(
+                local_file_name(&req, &req.files[index + 2], index + 2).unwrap(),
+                *known,
+                "{known} lands under its canonical name"
+            );
+        }
+        // A fifth, look-alike file is refused: the whitelist is the four names, nothing else.
+        let mut extra = q4_strata_request();
+        extra.files.push(CommunityFile {
+            path: "tokenizer/vocab.json".into(),
+            size: 5_731_416,
+            sha256: Some(SHA.into()),
+            ..Default::default()
+        });
+        assert!(
+            validate(&extra).is_err(),
+            "vocab.json is not an HF tokenizer file"
+        );
+        // A duplicate copy of one of the four is refused.
+        let mut dup = q4_strata_request();
+        dup.files.push(dup.files[2].clone());
+        assert!(validate(&dup).is_err(), "each tokenizer file exactly once");
+        // Any of the four missing is refused... except that a request without the small three
+        // still validates today for catalogs built before #290; setup then fails at finish.
+        for drop in 2..6 {
+            let mut partial = q4_strata_request();
+            partial.files.remove(drop);
+            assert!(
+                validate(&partial).is_ok(),
+                "partial set still validates (finish guards it)"
+            );
+        }
+        // Oversized or unhashed tokenizer files are refused.
+        let mut big = q4_strata_request();
+        big.files[2].size = MAX_VECTOR_BYTES + 1;
+        assert!(validate(&big).is_err());
+        let mut nohash = q4_strata_request();
+        nohash.files[3].sha256 = None;
+        assert!(validate(&nohash).is_err());
+        // A non-tokenizer .json in the tail is refused, never waved through as a weight file.
+        let mut stray = q4_strata_request();
+        stray.files[5].path = "tokenizer/config.json".into();
+        assert!(validate(&stray).is_err());
+        // Seven files is the ceiling for a .strata request (model + PLE + MTP + four tokenizer).
+        let mut over = q4_strata_request();
+        over.files.push(CommunityFile {
+            path: "Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata".into(),
+            size: 375_226_368,
+            sha256: Some(SHA.into()),
+            ..Default::default()
+        });
+        over.files.push(over.files[2].clone());
+        assert!(validate(&over).is_err(), "more than 7 files");
+    }
+
+    #[test]
+    fn finish_refuses_a_qwen4_strata_pack_without_the_runtime_tokenizer() {
+        let Some(python) = python() else {
+            eprintln!("no Python: skipped");
+            return;
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("root");
+        fs::create_dir_all(&root).unwrap();
+        let settings = temp.path().join("settings.json");
+        fs::write(
+            root.join("setup.py"),
+            [
+                "import json, sys",
+                "from pathlib import Path",
+                &format!(
+                    "def settings_path(): return Path({:?})",
+                    settings.to_string_lossy()
+                ),
+                "def fail(msg, hint=None):",
+                "    print('FAIL:', msg, file=sys.stderr); sys.exit(1)",
+            ]
+            .join("\n"),
+        )
+        .unwrap();
+        // setup.py wrote its config; setup's tokenizer step produced nothing (the #290 shape).
+        fs::write(
+            root.join("strata-qwen4-35b-a3b-balanced.json"),
+            serde_json::json!({"model_name": "qwen4-35b-a3b-balanced"}).to_string(),
+        )
+        .unwrap();
+        let pack_tok = temp.path().join("pack").join("tokenizer");
+        let run_finish = |tok: &Path| {
+            std::process::Command::new(&python)
+                .args([
+                    "-c",
+                    HELPER,
+                    &root.to_string_lossy(),
+                    "finish",
+                    "strata-qwen4-35b-a3b-balanced.json",
+                    "strata-community-x-balanced.json",
+                    "community-x-balanced",
+                    &tok.to_string_lossy(),
+                ])
+                .output()
+                .unwrap()
+        };
+        let out = run_finish(&pack_tok);
+        assert!(
+            !out.status.success(),
+            "missing runtime tokenizer must fail finish"
+        );
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(err.contains("runtime tokenizer was not built"), "{err}");
+        assert!(err.contains("vocab.json"), "{err}");
+        assert!(
+            !root.join("strata-community-x-balanced.json").exists(),
+            "no config is registered for a pack that cannot start"
+        );
+        // With the converted files in place, finish registers the config.
+        fs::create_dir_all(&pack_tok).unwrap();
+        for name in QWEN4_RUNTIME_TOKENIZER {
+            fs::write(pack_tok.join(name), b"x").unwrap();
+        }
+        let out = run_finish(&pack_tok);
+        assert!(
+            out.status.success(),
+            "finish with tokenizer: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let cfg: serde_json::Value = serde_json::from_str(
+            &fs::read_to_string(root.join("strata-community-x-balanced.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(cfg["model_name"], "community-x-balanced");
+        // Without the tokenizer-dir argument (non-.strata flows), finish behaves as before.
+        let out = std::process::Command::new(&python)
+            .args([
+                "-c",
+                HELPER,
+                &root.to_string_lossy(),
+                "finish",
+                "strata-qwen4-35b-a3b-balanced.json",
+                "strata-community-x-balanced.json",
+                "community-x-balanced",
+            ])
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "finish without the check still works");
     }
 }
