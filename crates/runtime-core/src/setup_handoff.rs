@@ -745,7 +745,7 @@ fn find_and_register(
                         context(value)
                             .map(|v| v.to_string())
                             .unwrap_or_else(|| "?".into()),
-                        if images_enabled(&value) {
+                        if images_enabled(value) {
                             " · images"
                         } else {
                             ""
