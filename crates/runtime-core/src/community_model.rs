@@ -1660,7 +1660,7 @@ mod tests {
         assert!(ss[3]
             .args
             .iter()
-            .any(|a| a.ends_with("packs/qwen4-35b-a3b-compact/tokenizer")));
+            .any(|a| std::path::Path::new(a).ends_with("packs/qwen4-35b-a3b-compact/tokenizer")));
         assert!(ss[0]
             .args
             .iter()
