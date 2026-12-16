@@ -184,8 +184,18 @@ const QWEN4_PLE_Q8_SHARD2_SHA = '537fac733dd303202d4d13e517fd27eb0726b4e6452a45a
 const QWEN4_PLE_Q4_SHA = '2d98fe1c307fa80497dfc5e10ac47afddee0154a210f420431fe51831cda2c60';
 const QWEN4_MTP_STRATA_SHA = '33251c4b0d37c7f1daae070c85d27636310a097a7353f5595f6e9114a4632248';
 const QWEN4_VISION_STRATA_SHA = '950cf1924f70cc7022d77a8608e2530441c877c4668095571392ded39f2005b0';
-const QWEN4_TOKENIZER_SHA = 'acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e';
-const QWEN4_TOKENIZER_SIZE = 13_305_274;
+/** The four Hugging Face tokenizer files of Qwen4-35B-A3B (upstream `qwen4_family.TOKENIZER_FILES` at
+ * Strata v0.2.31; Qwen/Qwen4-35B-A3B rev e45bb9529f2e6c3f4c2c91984926a3e1619f296d): setup.py's
+ * `qwen4_tokenizer_raw` needs all four (pin size + SHA-256) to convert the runtime tokenizer, and
+ * `tokenizer.json` has no bundled fallback. A community repo carrying fewer is completed per file
+ * from the official ones below (#290). */
+const QWEN4_TOKENIZER_FILES: Record<string, { size: number; sha256: string }> = {
+  'tokenizer.json': { size: 13_305_274, sha256: 'acfb8b5f1aefe5b6705cb33f4bd82e0525efcd6c26658f26a15397696983262e' },
+  'tokenizer_config.json': { size: 8_645, sha256: '316eca8075beddb07a7b31357de252d0a208b9e550d44ec723459e46c8dafda9' },
+  'chat_template.jinja': { size: 11_897, sha256: '33d8fe1cbc49b3320af4afe54b00b9cb14dbf26745e2284fa601bbf46eb958e0' },
+  'generation_config.json': { size: 201, sha256: 'fd7aeda4b1c5c23c80381ab32a06bde66a1da9a0266a3ae75eff7395c83a09fc' },
+};
+const qwen4TokenizerPin = (name: string) => QWEN4_TOKENIZER_FILES[name.toLowerCase()];
 const OFFICIAL_QWEN4_PLE_Q8_SHARD2: CommunityFile = {
   repo: 'unsloth/Qwen4-35B-A3B-GGUF',
   revision: '85a51187d937d87d799be9a10fa30732ee31432c',
@@ -193,13 +203,13 @@ const OFFICIAL_QWEN4_PLE_Q8_SHARD2: CommunityFile = {
   size: 21_760_487_616,
   sha256: QWEN4_PLE_Q8_SHARD2_SHA,
 };
-const OFFICIAL_QWEN4_TOKENIZER_JSON: CommunityFile = {
+const OFFICIAL_QWEN4_TOKENIZER_FILES: CommunityFile[] = Object.entries(QWEN4_TOKENIZER_FILES).map(([path, pin]) => ({
   repo: 'Qwen/Qwen4-35B-A3B',
   revision: 'e45bb9529f2e6c3f4c2c91984926a3e1619f296d',
-  path: 'tokenizer.json',
-  size: QWEN4_TOKENIZER_SIZE,
-  sha256: QWEN4_TOKENIZER_SHA,
-};
+  path: `tokenizer/${path}`,
+  size: pin.size,
+  sha256: pin.sha256,
+}));
 
 export const OFFICIAL_SHARD_SHA256 = new Set([
   '69820c02ec7d0b45ef2ebb19d6620299db749fe2aded7f39f93c6b88b199b720', '92cee27ae5bbadcd732416a0f7a7f0acc092399dbbe8f5a5efa707c2ec0a49d7',
@@ -213,7 +223,7 @@ export const OFFICIAL_SHARD_SHA256 = new Set([
   QWEN4_MTP_STRATA_SHA,
   QWEN4_VISION_STRATA_SHA,
   'db3ccef727493272bd338ca87a3e186caaf5fe442118de1c561f7e07ac15a70e',
-  QWEN4_TOKENIZER_SHA,
+  ...Object.values(QWEN4_TOKENIZER_FILES).map(pin => pin.sha256),
 ]);
 const QWEN4_PACK_GB: Record<string, number> = {
   Compact: 0, Balanced: 0, Ultra: 0,
@@ -401,7 +411,7 @@ export function communityFromTree(info: HfModelInfo, tree: HfTreeEntry[]): Commu
   let qwen4PleQ4: CommunityFile | undefined;
   let qwen4MtpStrata: { file: CommunityFile; score: number } | undefined;
   let qwen4VisionStrata: CommunityFile | undefined;
-  let qwen4TokenizerJson: CommunityFile | undefined;
+  const qwen4TokenizerFiles = new Map<string, CommunityFile>();
   const qwen4StrataTiers = new Map<string, CommunityFile>();
 
   for (const entry of safeTree) {
@@ -411,8 +421,9 @@ export function communityFromTree(info: HfModelInfo, tree: HfTreeEntry[]): Commu
     const name = entry.path.split('/').pop()!;
     const lowerName = name.toLowerCase();
 
-    if (lowerName === 'tokenizer.json' && (lowerPath === 'tokenizer.json' || lowerPath === 'tokenizer/tokenizer.json') && sha === QWEN4_TOKENIZER_SHA && size === QWEN4_TOKENIZER_SIZE) {
-      qwen4TokenizerJson = { path: entry.path, size, sha256: sha };
+    const tokenizerPin = qwen4TokenizerPin(lowerName);
+    if (tokenizerPin && (lowerPath === lowerName || lowerPath === `tokenizer/${lowerName}`) && sha === tokenizerPin.sha256 && size === tokenizerPin.size) {
+      qwen4TokenizerFiles.set(lowerName, { path: entry.path, size, sha256: sha });
       continue;
     }
     if (lowerName.endsWith('.gguf') && sha) {
@@ -494,7 +505,10 @@ export function communityFromTree(info: HfModelInfo, tree: HfTreeEntry[]): Commu
         tierFile,
         qwen4PleQ4,
         ...(qwen4MtpStrata ? [qwen4MtpStrata.file] : []),
-        qwen4TokenizerJson ?? OFFICIAL_QWEN4_TOKENIZER_JSON,
+        // setup.py converts the runtime tokenizer from all four HF files (#290): a repo carrying
+        // fewer is completed per file from the official ones, keeping the file it has.
+        ...Object.keys(QWEN4_TOKENIZER_FILES).map(name =>
+          qwen4TokenizerFiles.get(name) ?? OFFICIAL_QWEN4_TOKENIZER_FILES.find(file => file.path === `tokenizer/${name}`)!),
       ];
       quantInfo[tier] = quantEntry(ordered, 'qwen4', tier);
     }
