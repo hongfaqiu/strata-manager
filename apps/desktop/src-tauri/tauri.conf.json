@@ -55,7 +55,8 @@
           "French",
           "Spanish",
           "Portuguese",
-          "Russian"
+          "Russian",
+          "Italian"
         ],
         "displayLanguageSelector": true,
         "installerHooks": "windows/installer-hooks.nsh"
