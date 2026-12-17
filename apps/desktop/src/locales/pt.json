@@ -774,5 +774,11 @@
   "appUpdateSourceEngineOnly": "{version}/{asset} valem só para motores; atualizações do app precisam de {url}",
   "appUpdateSourceHttps": "Deve ser HTTPS, sem credenciais nem fragmento #",
   "appUpdateSourceNeedUrl": "Deve conter {url}",
-  "appUpdateSourcePlaceholder": "Só o marcador {url} é suportado"
+  "appUpdateSourcePlaceholder": "Só o marcador {url} é suportado",
+  "appUpdateSourceCustomHttps": "HTTPS personalizado",
+  "appUpdateSourceAutomatic": "Automática",
+  "appUpdateSourceFallback": "Reserva",
+  "appUpdateSourceSelected": "Selecionada",
+  "appUpdateSourceSummary": "Origem da atualização: {{reason}} · {{name}}",
+  "appUpdateFallbackOrder": "Ordem de reserva em caso de erro: {{chain}}"
 }

@@ -774,5 +774,11 @@
   "appUpdateSourceEngineOnly": "{version}/{asset}은 엔진 전용이며, 앱 업데이트에는 {url}이 필요합니다",
   "appUpdateSourceHttps": "HTTPS여야 하며 계정 정보나 # 프래그먼트를 포함할 수 없습니다",
   "appUpdateSourceNeedUrl": "{url}을 포함해야 합니다",
-  "appUpdateSourcePlaceholder": "{url} 자리표시자만 지원합니다"
+  "appUpdateSourcePlaceholder": "{url} 자리표시자만 지원합니다",
+  "appUpdateSourceCustomHttps": "사용자 지정 HTTPS",
+  "appUpdateSourceAutomatic": "자동 선택",
+  "appUpdateSourceFallback": "대체",
+  "appUpdateSourceSelected": "선택됨",
+  "appUpdateSourceSummary": "업데이트 소스: {{reason}} · {{name}}",
+  "appUpdateFallbackOrder": "실패 시 대체 순서: {{chain}}"
 }

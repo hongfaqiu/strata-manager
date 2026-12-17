@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { AppUpdateController, CHECK_INTERVAL, appUpdateSourceSummary } from './appUpdateController.ts';
+import { lifecycleEn, lifecycleZh } from './LifecycleStrings.ts';
+
+const italian = JSON.parse(readFileSync(new URL('./locales/it.json', import.meta.url), 'utf8'));
 
 const deferred = () => {
   let resolve, reject;
@@ -65,15 +69,21 @@ function fixture(overrides = {}) {
   return { controller, calls, states, update };
 }
 
-test('source summaries keep the chosen host and fallback order in both languages', () => {
+test('source summaries keep the chosen host and fallback order through the active translator', () => {
+  const interpolate = (value, values = {}) => value.replace(/\{\{(\w+)\}\}/g, (match, name) => String(values[name] ?? match));
+  const translate = labels => (key, values = {}) => interpolate(String(labels[key] ?? key), values);
   const chosen = source('ghproxy');
   const official = source('official', 'GitHub', 'fallback', 'official');
-  assert.deepEqual(appUpdateSourceSummary(chosen, [official], true), {
+  assert.deepEqual(appUpdateSourceSummary(chosen, [official], translate(lifecycleZh)), {
     source: '更新来源: 自动选择 · ghproxy.net',
     fallback: '失败时依次回退: 官方 GitHub',
   });
-  assert.deepEqual(appUpdateSourceSummary({ ...official, selectedBy: 'fallback' }, [], false), {
+  assert.deepEqual(appUpdateSourceSummary({ ...official, selectedBy: 'fallback' }, [], translate(lifecycleEn)), {
     source: 'Update source: Fallback · Official GitHub',
+  });
+  assert.deepEqual(appUpdateSourceSummary(chosen, [official], translate(italian)), {
+    source: 'Origine dell’aggiornamento: Automatica · ghproxy.net',
+    fallback: 'Ordine di ripiego in caso di errore: GitHub ufficiale',
   });
 });
 

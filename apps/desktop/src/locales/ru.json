@@ -774,5 +774,11 @@
   "appUpdateSourceEngineOnly": "{version}/{asset} только для движков; обновлениям приложения нужен {url}",
   "appUpdateSourceHttps": "Только HTTPS, без учётных данных и фрагмента #",
   "appUpdateSourceNeedUrl": "Должен содержать {url}",
-  "appUpdateSourcePlaceholder": "Поддерживается только {url}"
+  "appUpdateSourcePlaceholder": "Поддерживается только {url}",
+  "appUpdateSourceCustomHttps": "Пользовательский HTTPS",
+  "appUpdateSourceAutomatic": "Автовыбор",
+  "appUpdateSourceFallback": "Резервный источник",
+  "appUpdateSourceSelected": "Выбранный источник",
+  "appUpdateSourceSummary": "Источник обновления: {{reason}} · {{name}}",
+  "appUpdateFallbackOrder": "Порядок резервных источников при ошибке: {{chain}}"
 }

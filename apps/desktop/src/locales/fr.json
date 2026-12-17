@@ -774,5 +774,11 @@
   "appUpdateSourceEngineOnly": "{version}/{asset} ne servent qu’aux moteurs ; les mises à jour de l’app exigent {url}",
   "appUpdateSourceHttps": "Doit être en HTTPS, sans identifiants ni fragment #",
   "appUpdateSourceNeedUrl": "Doit contenir {url}",
-  "appUpdateSourcePlaceholder": "Seul l’espace réservé {url} est pris en charge"
+  "appUpdateSourcePlaceholder": "Seul l’espace réservé {url} est pris en charge",
+  "appUpdateSourceCustomHttps": "HTTPS personnalisé",
+  "appUpdateSourceAutomatic": "Automatique",
+  "appUpdateSourceFallback": "Repli",
+  "appUpdateSourceSelected": "Sélectionnée",
+  "appUpdateSourceSummary": "Source de la mise à jour : {{reason}} · {{name}}",
+  "appUpdateFallbackOrder": "Ordre de repli en cas d’échec : {{chain}}"
 }
