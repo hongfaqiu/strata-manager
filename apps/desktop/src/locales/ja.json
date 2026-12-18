@@ -774,5 +774,11 @@
   "appUpdateSourceEngineOnly": "{version}/{asset} はエンジン専用です。アプリ更新には {url} が必要です",
   "appUpdateSourceHttps": "HTTPS で、認証情報や # フラグメントを含まないこと",
   "appUpdateSourceNeedUrl": "{url} を含めてください",
-  "appUpdateSourcePlaceholder": "使えるのは {url} だけです"
+  "appUpdateSourcePlaceholder": "使えるのは {url} だけです",
+  "appUpdateSourceCustomHttps": "カスタム HTTPS",
+  "appUpdateSourceAutomatic": "自動選択",
+  "appUpdateSourceFallback": "フォールバック",
+  "appUpdateSourceSelected": "選択済み",
+  "appUpdateSourceSummary": "更新元：{{reason}} · {{name}}",
+  "appUpdateFallbackOrder": "失敗時のフォールバック順：{{chain}}"
 }

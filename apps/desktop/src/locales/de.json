@@ -774,5 +774,11 @@
   "appUpdateSourceEngineOnly": "{version}/{asset} gelten nur für Engines; App-Updates brauchen {url}",
   "appUpdateSourceHttps": "Muss HTTPS sein, ohne Zugangsdaten oder #-Fragment",
   "appUpdateSourceNeedUrl": "Muss {url} enthalten",
-  "appUpdateSourcePlaceholder": "Nur der Platzhalter {url} wird unterstützt"
+  "appUpdateSourcePlaceholder": "Nur der Platzhalter {url} wird unterstützt",
+  "appUpdateSourceCustomHttps": "Benutzerdefiniertes HTTPS",
+  "appUpdateSourceAutomatic": "Automatisch",
+  "appUpdateSourceFallback": "Rückfall",
+  "appUpdateSourceSelected": "Ausgewählt",
+  "appUpdateSourceSummary": "Updatequelle: {{reason}} · {{name}}",
+  "appUpdateFallbackOrder": "Reihenfolge der Ersatzquellen bei Fehler: {{chain}}"
 }

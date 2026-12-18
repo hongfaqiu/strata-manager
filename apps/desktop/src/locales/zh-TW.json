@@ -774,5 +774,11 @@
   "appUpdateSourceEngineOnly": "{version}/{asset} 僅用於引擎，應用程式更新需要 {url}",
   "appUpdateSourceHttps": "須為 HTTPS，不能含帳號密碼或 # 片段",
   "appUpdateSourceNeedUrl": "須包含 {url}",
-  "appUpdateSourcePlaceholder": "只支援 {url} 佔位符"
+  "appUpdateSourcePlaceholder": "只支援 {url} 佔位符",
+  "appUpdateSourceCustomHttps": "自訂 HTTPS",
+  "appUpdateSourceAutomatic": "自動選擇",
+  "appUpdateSourceFallback": "備援",
+  "appUpdateSourceSelected": "已選來源",
+  "appUpdateSourceSummary": "更新來源：{{reason}} · {{name}}",
+  "appUpdateFallbackOrder": "失敗時依序備援：{{chain}}"
 }

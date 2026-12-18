@@ -47,18 +47,21 @@ interface HeldUpdate {
 
 export const CHECK_INTERVAL = 12 * 60 * 60 * 1000;
 
-export function appUpdateSourceLabel(source: AppUpdateSourceInfo | undefined, zh: boolean): string | null {
+export type UpdateCopy = (key: string, values?: Record<string, unknown>) => string;
+
+export function appUpdateSourceLabel(source: AppUpdateSourceInfo | undefined, t: UpdateCopy): string | null {
   if (!source) return null;
-  if (source.kind === 'official') return zh ? '官方 GitHub' : 'Official GitHub';
-  if (source.kind === 'custom') return zh ? '自定义 HTTPS' : 'Custom HTTPS';
+  if (source.kind === 'official') return t('appUpdateSourceOfficial');
+  if (source.kind === 'custom') return t('appUpdateSourceCustomHttps');
   return source.label;
 }
 
-export function appUpdateSourceSummary(source: AppUpdateSourceInfo | undefined, fallbackChain: AppUpdateSourceInfo[] | undefined, zh: boolean): { source?: string; fallback?: string } {
-  const name = appUpdateSourceLabel(source, zh);
+export function appUpdateSourceSummary(source: AppUpdateSourceInfo | undefined, fallbackChain: AppUpdateSourceInfo[] | undefined, t: UpdateCopy): { source?: string; fallback?: string } {
+  const name = appUpdateSourceLabel(source, t);
+  const reason = source?.selectedBy === 'automatic' ? t('appUpdateSourceAutomatic') : source?.selectedBy === 'fallback' ? t('appUpdateSourceFallback') : t('appUpdateSourceSelected');
   return {
-    ...(name ? { source: `${zh ? '更新来源' : 'Update source'}: ${source?.selectedBy === 'automatic' ? zh ? '自动选择 · ' : 'Automatic · ' : source?.selectedBy === 'fallback' ? zh ? '回退到 · ' : 'Fallback · ' : zh ? '已选来源 · ' : 'Selected · '}${name}` } : {}),
-    ...(fallbackChain?.length ? { fallback: `${zh ? '失败时依次回退' : 'Fallback order on failure'}: ${fallbackChain.map(item => appUpdateSourceLabel(item, zh)).filter(Boolean).join(' -> ')}` } : {}),
+    ...(name ? { source: t('appUpdateSourceSummary', { reason, name }) } : {}),
+    ...(fallbackChain?.length ? { fallback: t('appUpdateFallbackOrder', { chain: fallbackChain.map(item => appUpdateSourceLabel(item, t)).filter(Boolean).join(' -> ') }) } : {}),
   };
 }
 /** Title-bar badge for an update the user can reopen, including one running with its dialog closed. */
