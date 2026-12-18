@@ -207,6 +207,14 @@ fn package_files_from_every_0_2_0_platform_pass_the_engine_whitelist() {
 }
 
 #[test]
+fn kpack_directory_files_are_allowed_in_engine_archives() {
+    // #295: official HIP engine packages ship kpack archives declared in the signed manifest.
+    assert!(engine_file_allowed("kpack/blas_lib_gfx1151.kpack"));
+    assert!(engine_file_allowed("kpack/sub/blas_lib_gfx1151.kpack"));
+    assert!(!engine_file_allowed("unknown-root-file.bin"));
+}
+
+#[test]
 fn hip_engines_are_classified_by_gpu_family() {
     let cases = [
         (json!({"backend":"hip"}), HIP_MULTI),

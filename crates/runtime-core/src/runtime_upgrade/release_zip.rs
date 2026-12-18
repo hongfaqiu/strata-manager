@@ -1633,6 +1633,8 @@ fn engine_file_allowed(relative: &str) -> bool {
             "rocblas/",
             // hipBLASLt tuning tables of the 0.2+ HIP packages (`tuning/gfx1201-hipblaslt-100500.txt`, #103).
             "tuning/",
+            // ROCm kpack archives declared in the signed manifest of official HIP packages (`kpack/blas_lib_gfx1151.kpack`, #295).
+            "kpack/",
         ]
         .iter()
         .any(|prefix| relative.starts_with(prefix))
