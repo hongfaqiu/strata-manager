@@ -442,32 +442,101 @@ const FIRST_SEPARATE_RELEASE: [u32; 3] = [0, 1, 45];
 /// The Strata release of a runtime folder: Manager's release marker, else the
 /// `PRODUCT_VERSION` upstream ships in `strata_cli` (0.2+), else, for runtimes
 /// older than 0.1.45 whose release and engine numbers were the same, the engine.
+///
+/// When upstream's `strata update` has staged a newer Control component under
+/// `<components>/control/` (read via `active.json`, else the newest valid control
+/// subfolder), the terminal hands over to that Control on launch, so return the
+/// newer release between the folder's own sources and the active Control (#300).
 pub(crate) fn release_version(root: &Path, engine: Option<&str>) -> Option<String> {
     use crate::runtime_upgrade::engine_package::{valid_version, version_key};
-    let marker = read_json(&root.join(RELEASE_MARKER)).ok();
-    if let Some(version) = marker
-        .as_ref()
-        .and_then(|value| value["version"].as_str())
-        .map(|value| value.trim_start_matches('v'))
+    let local = read_json(&root.join(RELEASE_MARKER))
+        .ok()
+        .and_then(|value| value["version"].as_str().map(str::to_owned))
+        .map(|value| value.trim_start_matches('v').to_owned())
         .filter(|value| valid_version(value))
-    {
-        return Some(version.to_owned());
+        .or_else(|| read_product_version(root))
+        .or_else(|| {
+            engine
+                .filter(|engine| {
+                    version_key(engine)
+                        .is_some_and(|(numbers, _, _)| numbers < FIRST_SEPARATE_RELEASE.to_vec())
+                })
+                .map(str::to_owned)
+        });
+    match (local, active_control_release_version()) {
+        (Some(local), Some(control)) => {
+            if version_key(&control) > version_key(&local) {
+                Some(control)
+            } else {
+                Some(local)
+            }
+        }
+        (local, control) => local.or(control),
     }
-    let cli = root.join("strata_cli/__init__.py");
-    let product = fs::symlink_metadata(&cli)
+}
+
+fn read_product_version(root: &Path) -> Option<String> {
+    let cli = root.join("strata_cli").join("__init__.py");
+    fs::symlink_metadata(&cli)
         .ok()
         .filter(|meta| meta.is_file() && meta.len() <= 64 * 1024)
         .and_then(|_| fs::read_to_string(&cli).ok())
-        .and_then(|text| product_version(&text));
-    if product.is_some() {
-        return product;
+        .and_then(|text| product_version(&text))
+}
+
+fn safe_control_folder_segment(name: &str) -> bool {
+    if name.is_empty() || matches!(name, "." | "..") || name.contains(['/', '\\', '\0', ':']) {
+        return false;
     }
-    engine
-        .filter(|engine| {
-            version_key(engine)
-                .is_some_and(|(numbers, _, _)| numbers < FIRST_SEPARATE_RELEASE.to_vec())
+    let mut components = Path::new(name).components();
+    matches!(components.next(), Some(std::path::Component::Normal(_)))
+        && components.next().is_none()
+}
+
+/// Resolve `<components>/control/<folder>` the way upstream `_active_control` does:
+/// `active.json`'s `folder` when it is a safe single path segment naming an existing
+/// directory, else the newest valid version subfolder under `<components>/control/`.
+fn active_control_dir(components: &Path) -> Option<PathBuf> {
+    use crate::runtime_upgrade::engine_package::version_key;
+    let control_dir = components.join("control");
+    if let Some(folder) = read_json(&control_dir.join("active.json"))
+        .ok()
+        .and_then(|value| {
+            value
+                .get("folder")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
         })
-        .map(str::to_owned)
+        .filter(|name| safe_control_folder_segment(name))
+    {
+        let candidate = control_dir.join(folder);
+        if fs::symlink_metadata(&candidate).is_ok_and(|meta| meta.is_dir()) {
+            return Some(candidate);
+        }
+    }
+    let entries = fs::read_dir(&control_dir).ok()?;
+    entries
+        .take(MAX_RUNTIME_CHILDREN)
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if name.starts_with('.') {
+                return None;
+            }
+            let key = version_key(&name)?;
+            let path = entry.path();
+            fs::symlink_metadata(&path)
+                .is_ok_and(|meta| meta.is_dir())
+                .then_some((key, name, path))
+        })
+        .max_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)))
+        .map(|(_, _, path)| path)
+}
+
+fn active_control_release_version() -> Option<String> {
+    let components = crate::component_engine::components_dir()?;
+    let folder = active_control_dir(&components)?;
+    read_product_version(&folder)
 }
 
 fn product_version(text: &str) -> Option<String> {
@@ -4809,39 +4878,198 @@ mod tests {
     fn release_version_prefers_the_marker_then_the_shipped_product_version() {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
-        // 0.2+ runtime: the engine number is not the release.
-        assert_eq!(release_version(root, Some("0.1.47")), None);
-        fs::create_dir_all(root.join("strata_cli")).unwrap();
-        fs::write(
-            root.join("strata_cli/__init__.py"),
-            "SCHEMA_VERSION = 1\n#: comment\nPRODUCT_VERSION = \"0.2.2\"\n",
-        )
-        .unwrap();
-        assert_eq!(
-            release_version(root, Some("0.1.47")).as_deref(),
-            Some("0.2.2")
-        );
-        fs::write(
-            root.join(RELEASE_MARKER),
-            r#"{"version":"0.2.3","revision":"x"}"#,
-        )
-        .unwrap();
-        assert_eq!(
-            release_version(root, Some("0.1.48")).as_deref(),
-            Some("0.2.3")
-        );
-        // Before 0.1.45 the release carried the engine's number.
-        let legacy = tempfile::tempdir().unwrap();
-        assert_eq!(
-            release_version(legacy.path(), Some("0.1.44.1")).as_deref(),
-            Some("0.1.44.1")
-        );
-        assert_eq!(release_version(legacy.path(), Some("0.1.45.3")), None);
+        let no_components = temp.path().join("no-components");
+        crate::component_engine::with_components_dir(&no_components, || {
+            // 0.2+ runtime: the engine number is not the release.
+            assert_eq!(release_version(root, Some("0.1.47")), None);
+            fs::create_dir_all(root.join("strata_cli")).unwrap();
+            fs::write(
+                root.join("strata_cli/__init__.py"),
+                "SCHEMA_VERSION = 1\n#: comment\nPRODUCT_VERSION = \"0.2.2\"\n",
+            )
+            .unwrap();
+            assert_eq!(
+                release_version(root, Some("0.1.47")).as_deref(),
+                Some("0.2.2")
+            );
+            fs::write(
+                root.join(RELEASE_MARKER),
+                r#"{"version":"0.2.3","revision":"x"}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                release_version(root, Some("0.1.48")).as_deref(),
+                Some("0.2.3")
+            );
+            // Before 0.1.45 the release carried the engine's number.
+            let legacy = tempfile::tempdir().unwrap();
+            assert_eq!(
+                release_version(legacy.path(), Some("0.1.44.1")).as_deref(),
+                Some("0.1.44.1")
+            );
+            assert_eq!(release_version(legacy.path(), Some("0.1.45.3")), None);
+        });
         assert_eq!(
             product_version("PRODUCT_VERSION = \"0.2.0-beta\"").as_deref(),
             Some("0.2.0-beta")
         );
         assert_eq!(product_version("PRODUCT_VERSION = version()"), None);
+    }
+
+    fn write_control_product_version(components: &Path, folder: &str, version_line: &str) {
+        let cli_dir = components.join("control").join(folder).join("strata_cli");
+        fs::create_dir_all(&cli_dir).unwrap();
+        fs::write(cli_dir.join("__init__.py"), version_line).unwrap();
+    }
+
+    #[test]
+    fn release_version_uses_newer_active_control_after_strata_update() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("terminal");
+        let components = temp.path().join("components");
+        fs::create_dir_all(root.join("strata_cli")).unwrap();
+        fs::write(
+            root.join("strata_cli/__init__.py"),
+            "PRODUCT_VERSION = \"0.2.30\"\n",
+        )
+        .unwrap();
+        write_control_product_version(&components, "0.1.80", "PRODUCT_VERSION = \"0.2.30\"\n");
+        write_control_product_version(&components, "0.1.83", "PRODUCT_VERSION = \"0.2.33\"\n");
+        fs::write(
+            components.join("control/active.json"),
+            r#"{"version":"0.1.83","folder":"0.1.83","sha256":"abc"}"#,
+        )
+        .unwrap();
+
+        crate::component_engine::with_components_dir(&components, || {
+            assert_eq!(
+                release_version(&root, Some("0.1.83")).as_deref(),
+                Some("0.2.33")
+            );
+            // A stale release marker in the terminal folder also yields to the newer active Control.
+            fs::write(
+                root.join(RELEASE_MARKER),
+                r#"{"version":"0.2.30","revision":"old"}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                release_version(&root, Some("0.1.83")).as_deref(),
+                Some("0.2.33")
+            );
+        });
+
+        // Without a components folder at all, the terminal folder's own release stands.
+        let missing = temp.path().join("absent-components");
+        crate::component_engine::with_components_dir(&missing, || {
+            assert_eq!(
+                release_version(&root, Some("0.1.83")).as_deref(),
+                Some("0.2.30")
+            );
+        });
+    }
+
+    #[test]
+    fn release_version_keeps_terminal_value_when_active_control_is_older_or_invalid() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("terminal");
+        let components = temp.path().join("components");
+        fs::create_dir_all(root.join("strata_cli")).unwrap();
+        fs::write(
+            root.join("strata_cli/__init__.py"),
+            "PRODUCT_VERSION = \"0.2.33\"\n",
+        )
+        .unwrap();
+        write_control_product_version(&components, "0.1.80", "PRODUCT_VERSION = \"0.2.30\"\n");
+        fs::write(
+            components.join("control/active.json"),
+            r#"{"version":"0.1.80","folder":"0.1.80"}"#,
+        )
+        .unwrap();
+
+        crate::component_engine::with_components_dir(&components, || {
+            // Older Control never downgrades the terminal release.
+            assert_eq!(
+                release_version(&root, Some("0.1.83")).as_deref(),
+                Some("0.2.33")
+            );
+            // Newer release marker is likewise kept.
+            fs::write(
+                root.join(RELEASE_MARKER),
+                r#"{"version":"0.2.34","revision":"new"}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                release_version(&root, Some("0.1.84")).as_deref(),
+                Some("0.2.34")
+            );
+            // Control folder without strata_cli/__init__.py or with a non-version value yields None.
+            fs::create_dir_all(components.join("control/0.1.90")).unwrap();
+            fs::write(
+                components.join("control/active.json"),
+                r#"{"version":"0.1.90","folder":"0.1.90"}"#,
+            )
+            .unwrap();
+            assert_eq!(
+                release_version(&root, Some("0.1.90")).as_deref(),
+                Some("0.2.34")
+            );
+            write_control_product_version(&components, "0.1.90", "PRODUCT_VERSION = version()\n");
+            assert_eq!(
+                release_version(&root, Some("0.1.90")).as_deref(),
+                Some("0.2.34")
+            );
+        });
+    }
+
+    #[test]
+    fn release_version_falls_back_to_newest_control_when_active_json_is_missing_or_unsafe() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("terminal");
+        let components = temp.path().join("components");
+        fs::create_dir_all(root.join("strata_cli")).unwrap();
+        fs::write(
+            root.join("strata_cli/__init__.py"),
+            "PRODUCT_VERSION = \"0.2.30\"\n",
+        )
+        .unwrap();
+        // Numeric version order must pick 0.1.83 over 0.1.9 and 0.1.80, ignoring non-version/hidden folders.
+        write_control_product_version(&components, "0.1.9", "PRODUCT_VERSION = \"0.2.9\"\n");
+        write_control_product_version(&components, "0.1.80", "PRODUCT_VERSION = \"0.2.30\"\n");
+        write_control_product_version(&components, "0.1.83", "PRODUCT_VERSION = \"0.2.33\"\n");
+        write_control_product_version(&components, ".staging", "PRODUCT_VERSION = \"9.9.9\"\n");
+        write_control_product_version(&components, "backup", "PRODUCT_VERSION = \"9.9.9\"\n");
+        // Decoy outside control/ to verify traversal pointers cannot read it.
+        let escaped = components.join("x/strata_cli");
+        fs::create_dir_all(&escaped).unwrap();
+        fs::write(escaped.join("__init__.py"), "PRODUCT_VERSION = \"9.9.9\"\n").unwrap();
+
+        let active = components.join("control/active.json");
+        crate::component_engine::with_components_dir(&components, || {
+            // Missing active.json -> newest valid control folder.
+            assert_eq!(
+                release_version(&root, Some("0.1.83")).as_deref(),
+                Some("0.2.33")
+            );
+            // Malformed active.json -> falls back to newest valid control folder.
+            fs::write(&active, "{not valid json").unwrap();
+            assert_eq!(
+                release_version(&root, Some("0.1.83")).as_deref(),
+                Some("0.2.33")
+            );
+            // Escaping / invalid folder values are rejected and fall back safely.
+            for bad in ["../x", "..\\x", "..", ".", "", "0.1.83/sub", "0.1.83\\sub"] {
+                fs::write(
+                    &active,
+                    serde_json::json!({"version": "9.9.9", "folder": bad}).to_string(),
+                )
+                .unwrap();
+                assert_eq!(
+                    release_version(&root, Some("0.1.83")).as_deref(),
+                    Some("0.2.33"),
+                    "bad folder {bad:?} must be rejected"
+                );
+            }
+        });
     }
 
     /// A Strata 0.2.16+ git checkout (upstream `tools/layout/move_0216.py`): the Terminal in
