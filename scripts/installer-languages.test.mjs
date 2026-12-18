@@ -10,7 +10,7 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const nativeRoot = path.join(root, 'apps/desktop/src-tauri');
 const config = JSON.parse(readFileSync(path.join(nativeRoot, 'tauri.conf.json'), 'utf8'));
 const nsis = config.bundle.windows.nsis;
-const languages = ['English', 'SimpChinese', 'TradChinese', 'Japanese', 'Korean', 'German', 'French', 'Spanish', 'Portuguese', 'Russian'];
+const languages = ['English', 'SimpChinese', 'TradChinese', 'Japanese', 'Korean', 'German', 'French', 'Spanish', 'Portuguese', 'Russian', 'Italian'];
 
 test('NSIS bundles all application languages with English as the unsupported-system fallback', () => {
   assert.deepEqual(nsis.languages, languages);
