@@ -58,7 +58,8 @@ test('the formulas found draw with KaTeX, and trust stays off', () => {
 test('the message view draws math and keeps money as text (server render)', async () => {
   const { renderToStaticMarkup } = await import('react-dom/server');
   const React = await import('react');
-  await server.ssrLoadModule('/src/i18n.ts');
+  const { default: i18n } = await server.ssrLoadModule('/src/i18n.ts');
+  await i18n.changeLanguage('en');
   const { ChatMessageView } = await server.ssrLoadModule('/src/ChatMessageView.tsx');
   const view = (content, streaming = false) => renderToStaticMarkup(React.createElement(ChatMessageView, { message: { id: 'm', role: 'assistant', content, createdAt: 0 }, language: 'en', showReasoning: false, streaming, stateLabel: s => s, onCopy: () => {} }));
   assert.match(view('Radius $r = 2$ here'), /st-math st-math--source">\$r = 2\$/);

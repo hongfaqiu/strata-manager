@@ -4,6 +4,7 @@ import { macVisionText, shortMacVersion } from '../../../apps/desktop/src/pages/
 
 describe('macOS image-input notice', () => {
   it('has short copy in every app language with the version filled in', () => {
+    expect(macVisionText('it', 'mvTitle', '27')).toBe('Per usare le immagini occorre macOS 27 o successivo');
     for (const { code } of supportedLanguages) {
       const title = macVisionText(code, 'mvTitle', '27');
       expect(title).toContain('27');
