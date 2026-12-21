@@ -63,7 +63,7 @@ export function DesktopLifecycleSettings({ section = 'all', currentVersion = des
   if (idleSupported && !idlePeriods.includes(idleMinutes)) idlePeriods.push(idleMinutes);
   const idleHint = policy.data && !idleSupported ? t('idleModelReleaseUpdate') : policy.data?.mode === 'alwaysReady' ? (zh ? '先关闭“保持模型就绪”' : 'Turn off “Keep model ready” first') : '';
   const notesBody = (notes: string | null, missing: string, label: string) => <div className="settings-release-body" role="region" tabIndex={0} aria-label={label}>{notes ? <ReleaseNotesMarkdown>{notes}</ReleaseNotesMarkdown> : <p className="subtle">{missing}</p>}</div>;
-  const { source: sourceSummary, fallback: fallbackSummary } = appUpdateSourceSummary(update.source, update.fallbackChain, zh);
+  const { source: sourceSummary, fallback: fallbackSummary } = appUpdateSourceSummary(update.source, update.fallbackChain, (key, values) => String(t(key, values as never)));
 
   return <>
     {background && <Panel title={t('backgroundSettings')} action={helpAction('background', zh ? '本机后台帮助' : 'Background service help')}>

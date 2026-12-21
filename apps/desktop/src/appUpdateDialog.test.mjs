@@ -10,13 +10,18 @@ import * as notes from './updateReleaseNotes.ts';
 const jsx = (type, props) => ({ type, props: props ?? {} });
 const nodes = tree => !tree || typeof tree !== 'object' ? [] : [tree, ...[tree.props?.children].flat(Infinity).flatMap(nodes)];
 const text = tree => typeof tree === 'string' || typeof tree === 'number' ? String(tree) : !tree || typeof tree !== 'object' ? '' : [tree.props?.children].flat(Infinity).map(text).join('');
+let activeLanguage = 'zh-CN';
+const translate = (key, values = {}) => {
+  const table = activeLanguage === 'zh-CN' ? lifecycle.lifecycleZh : lifecycle.lifecycleEn;
+  return String(table[key] ?? key).replace(/\{\{(\w+)\}\}/g, (match, name) => values[name] === undefined ? match : String(values[name]));
+};
 const source = ts.transpileModule(readFileSync(new URL('./AppUpdateDialog.tsx', import.meta.url), 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText;
 const modules = {
   'react/jsx-runtime': { jsx, jsxs: jsx, Fragment: 'fragment' },
+  'react-i18next': { useTranslation: () => ({ t: translate }) },
   'lucide-react': { Download: 'download-icon', LoaderCircle: 'loader-icon' },
   './ReleaseNotesMarkdown': { ReleaseNotesMarkdown: 'markdown' },
   './components': { Dialog: 'dialog' },
-  './LifecycleStrings': lifecycle,
   './appUpdateController': controller,
   './updateReleaseNotes': notes,
 };
@@ -26,6 +31,7 @@ const { AppUpdateDialog } = loaded.exports;
 
 const state = (phase, extra = {}) => ({ phase, version: '0.2.16', notes: '- Fix', received: 0, downloaded: false, fallbackChain: [], attempts: [], ...extra });
 function render(phase, extra, language = 'zh-CN') {
+  activeLanguage = language;
   const calls = { closed: 0 };
   const tree = AppUpdateDialog({ language, state: state(phase, extra), idle: true, onConfirm: () => {}, onClose: () => { calls.closed += 1; } });
   return { tree, calls };
