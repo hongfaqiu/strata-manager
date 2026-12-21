@@ -174,6 +174,18 @@ pub fn version_at_least(installed: &str, wanted: &str) -> bool {
     }
 }
 
+/// Whether an installed `strata-q4-lite` version is strictly older than `candidate`.
+/// Returns `false` when nothing is installed, when versions are equal or newer (never downgrade),
+/// or when either version string cannot be parsed.
+fn installed_is_outdated(installed: Option<&str>, candidate: &str) -> bool {
+    let Some(installed) = installed else {
+        return false;
+    };
+    engine_package::version_key(installed).is_some()
+        && engine_package::version_key(candidate).is_some()
+        && !version_at_least(installed, candidate)
+}
+
 fn cuda_covers(archs: &[String], (major, minor): (u32, u32)) -> bool {
     let cap = major * 10 + minor;
     archs.iter().any(|arch| {
@@ -919,6 +931,57 @@ pub fn start_install_shape_engine(
     Ok(task)
 }
 
+/// After a successful runtime update, start updating an already-installed `strata-q4-lite`
+/// shape engine when the signed feed offers a newer compatible package for this host.
+///
+/// Returns `Ok(None)` when no `strata-q4-lite` engine is installed or when the installed
+/// version is already at least the feed's recommended version (never downgrades or reinstalls).
+pub(crate) async fn refresh_installed_after_runtime_update(
+    state: Arc<RuntimeState>,
+) -> Result<Option<String>, String> {
+    let Some(components) = component_engine::components_dir() else {
+        return Ok(None);
+    };
+    let platform = component_engine::host_platform();
+    let Ok(installed) = component_engine::resolve_shape_in(
+        &components,
+        SHAPE_Q4_LITE_ID,
+        SHAPE_Q4_LITE_NAME,
+        None,
+        None,
+        &platform,
+    ) else {
+        return Ok(None);
+    };
+
+    let mut info = super::update_info(&state, false).await;
+    if info
+        .as_ref()
+        .map_or(true, |info| info.shape_q4_lite_assets.is_empty())
+    {
+        info = super::update_info(&state, true).await;
+    }
+    let info = info?;
+    let probe = tokio::task::spawn_blocking(gpu_select::probe_host)
+        .await
+        .unwrap_or_default();
+    let runtime_version = conservative_runtime_version(&state);
+    let asset = pick_asset(
+        &info.shape_q4_lite_assets,
+        &platform,
+        None,
+        &probe,
+        runtime_version.as_deref(),
+    )?;
+    let parsed = engine_package::parse_q4_lite_package_name(&asset.name)
+        .ok_or("不是 strata-q4-lite 形状引擎包 / Not a strata-q4-lite shape engine package")?;
+    if !installed_is_outdated(Some(&installed.version), &parsed.version) {
+        return Ok(None);
+    }
+    let task = start_install_shape_engine(state, None)?;
+    Ok(Some(task.id))
+}
+
 async fn run(
     state: Arc<RuntimeState>,
     id: &str,
@@ -1516,5 +1579,32 @@ mod tests {
         };
         let chosen = pick_asset(&assets, "linux-x86_64", None, &nvidia, None).expect("cuda13");
         assert_eq!(chosen.variant, "cuda13");
+    }
+
+    #[test]
+    fn installed_is_outdated_checks_presence_and_semver_order() {
+        assert!(!installed_is_outdated(None, "0.1.84"));
+        assert!(installed_is_outdated(Some("0.1.83"), "0.1.84"));
+        assert!(!installed_is_outdated(Some("0.1.84"), "0.1.84"));
+        assert!(!installed_is_outdated(Some("0.1.85"), "0.1.84"));
+        assert!(!installed_is_outdated(Some("not-a-version"), "0.1.84"));
+        assert!(!installed_is_outdated(Some("0.1.83"), "not-a-version"));
+    }
+
+    #[test]
+    fn refresh_installed_after_runtime_update_skips_when_not_installed() {
+        let temp = tempfile::tempdir().unwrap();
+        let components = temp.path().join("components");
+        fs::create_dir_all(&components).unwrap();
+        let state = RuntimeState::open(temp.path().join("state")).unwrap();
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap();
+        let started = component_engine::with_components_dir(&components, || {
+            rt.block_on(refresh_installed_after_runtime_update(state.clone()))
+        })
+        .unwrap();
+        assert_eq!(started, None);
+        assert!(state.tasks.lock().unwrap().is_empty());
     }
 }
