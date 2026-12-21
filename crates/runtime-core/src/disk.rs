@@ -6,6 +6,8 @@ pub(crate) mod dsv41;
 pub(crate) use dsv41::DSV41_SETS;
 #[path = "disk_ling32.rs"]
 pub(crate) mod ling32;
+#[path = "disk_nemochonk.rs"]
+pub(crate) mod nemochonk;
 #[path = "disk_nvfp4.rs"]
 pub(crate) mod nvfp4;
 #[path = "disk_qwen4.rs"]
@@ -308,6 +310,16 @@ pub(crate) fn model_spec(
             set.ram_gb,
         ));
     }
+    // NemoChonk-Nano-95B-A7B (Strata 0.2.35+, upstream --family nemochonk): Ultra / Compact .strata + required tokenizer files.
+    if family == nemochonk::FAMILY {
+        let set = nemochonk::set(quant).ok_or("模型/量化组合不被已核对的官方安装器支持")?;
+        return Ok((
+            set.tag(),
+            set.file_names(),
+            set.download_bytes(),
+            set.ram_gb,
+        ));
+    }
     // Qwen3.6 OWN_PATH: single Unsloth MTP GGUF (setup.py QWEN36_FILES / OWN_PATH_FAMILIES).
     if family == "qwen36" {
         let (download, arena) = match quant {
@@ -570,6 +582,9 @@ fn prepare_plan(
     }
     if family == ling32::FAMILY {
         return ling32::plan(root, data, quant);
+    }
+    if family == nemochonk::FAMILY {
+        return nemochonk::plan(root, data, quant);
     }
     let mut roots = source_roots(root, settings, &data)?;
     let mut model_directory = data.join("models").join(&tag);

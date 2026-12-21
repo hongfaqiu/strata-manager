@@ -89,24 +89,37 @@ pub fn setup_supports(family: &str, quant: &str) -> bool {
         }
         // Strata 0.2.25+ inclusionAI Ling-3.2-Air (upstream --family ling-3.2-air): SQ-96 .strata + MTP.
         "ling32" => crate::disk::ling32::set(quant).is_some(),
+        // Strata 0.2.35+ NemoChonk-Nano-95B-A7B (upstream --family nemochonk): Ultra / Compact .strata.
+        "nemochonk" => crate::disk::nemochonk::set(quant).is_some(),
         _ => false,
     }
 }
 
 /// Map Manager's internal family id to the `--family` argument upstream `setup.py` expects.
-/// Qwen4-35B-A3B uses `qwen4` internally (`qwen4-35b-a3b` upstream); Ling-3.2-Air uses `ling32` (`ling-3.2-air` upstream).
+/// Qwen4-35B-A3B uses `qwen4` internally (`qwen4-35b-a3b` upstream); Ling-3.2-Air uses `ling32` (`ling-3.2-air` upstream);
+/// NemoChonk-Nano-95B-A7B uses `nemochonk` both internally and upstream.
 pub fn setup_cli_family(family: &str) -> &str {
     match family {
         "qwen4" => crate::disk::qwen4::UPSTREAM_FAMILY,
         "ling32" => crate::disk::ling32::UPSTREAM_FAMILY,
+        "nemochonk" => crate::disk::nemochonk::UPSTREAM_FAMILY,
         other => other,
     }
 }
 
-const FAMILIES: [&str; 9] = [
-    "qwen", "swift", "coder", "unsloth", "qwen36", "ornith", "gyro", "qwen4", "ling32",
+const FAMILIES: [&str; 10] = [
+    "qwen",
+    "swift",
+    "coder",
+    "unsloth",
+    "qwen36",
+    "ornith",
+    "gyro",
+    "qwen4",
+    "ling32",
+    "nemochonk",
 ];
-const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，Ornith-1.5-35B-A3B 的 Q4_K_M、Q5_K_M、Q6_K、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA），Qwen4-35B-A3B 的 Compact、Balanced、Ultra（.strata）与 Unsloth UD-Q4_K_XL、UD-IQ4_XS、UD-IQ3_XXS（Strata 0.2.26+），以及 inclusionAI Ling-3.2-Air 的 SQ-96（.strata，Strata 0.2.25+；上游 setup.py #444）";
+const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，Ornith-1.5-35B-A3B 的 Q4_K_M、Q5_K_M、Q6_K、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA），Qwen4-35B-A3B 的 Compact、Balanced、Ultra（.strata）与 Unsloth UD-Q4_K_XL、UD-IQ4_XS、UD-IQ3_XXS（Strata 0.2.26+），inclusionAI Ling-3.2-Air 的 SQ-96（.strata，Strata 0.2.25+；上游 setup.py #444），以及 NemoChonk-Nano-95B-A7B 的 Ultra、Compact（.strata，Strata 0.2.35+）";
 const MAX_ENTRIES: usize = 4096;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -2359,5 +2372,31 @@ mod tests {
         assert_eq!(bytes, 86_845_456_384 + 990_724_096);
         assert_eq!(ram, 16.0);
         assert_eq!(setup_cli_family("ling32"), "ling-3.2-air");
+    }
+
+    #[test]
+    fn nemochonk_setup_supports_and_cli_family_mapping() {
+        assert!(setup_supports("nemochonk", "Ultra"));
+        assert!(setup_supports("nemochonk", "Compact"));
+        assert!(!setup_supports("nemochonk", "SQ-96"));
+        assert!(!setup_supports("nemochonk", "Balanced"));
+        let (tag, names, bytes, ram) = disk::model_spec("nemochonk", "Ultra").unwrap();
+        assert_eq!(tag, "nemochonk-ultra");
+        assert_eq!(
+            names,
+            vec![
+                "NemoChonk-Nano-95B-A7B-Ultra.strata".to_owned(),
+                "tokenizer/tekken.json".to_owned(),
+                "tokenizer/tokenizer.json".to_owned(),
+                "tokenizer/chat_template.jinja".to_owned(),
+                "tokenizer/generation_config.json".to_owned(),
+            ]
+        );
+        assert_eq!(
+            bytes,
+            50_699_124_736 + 33_528_416 + 22_176_222 + 3_117 + 168
+        );
+        assert_eq!(ram, 16.0);
+        assert_eq!(setup_cli_family("nemochonk"), "nemochonk");
     }
 }

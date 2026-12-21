@@ -279,6 +279,7 @@ fn family_name(family: &str) -> Option<&'static str> {
         "nvfp4" => Some(crate::disk::nvfp4::MODEL_NAME), // setup.py FAMILIES["nvfp4"]["name"]
         "qwen4" => Some(crate::disk::qwen4::UPSTREAM_FAMILY), // strata_control/qwen4_family.py FAMILY
         "ling32" => Some(crate::disk::ling32::UPSTREAM_FAMILY), // strata_control/ling32_family.py FAMILY
+        "nemochonk" => Some(crate::disk::nemochonk::UPSTREAM_FAMILY), // strata_control/nemochonk_family.py FAMILY
         // Manager's ORCA.md import (orca_import.rs), not a setup.py family.
         "orca" => Some("orcarouter-qwen3.8-flash-next-uncensored"),
         _ => None,
@@ -320,6 +321,10 @@ fn expected_config_file(intent: &SetupIntent) -> Option<String> {
     }
     if intent.family == crate::disk::ling32::FAMILY {
         return crate::disk::ling32::set(&intent.quant)
+            .map(|set| format!("strata-{}.json", set.tag()));
+    }
+    if intent.family == crate::disk::nemochonk::FAMILY {
+        return crate::disk::nemochonk::set(&intent.quant)
             .map(|set| format!("strata-{}.json", set.tag()));
     }
     None
@@ -1824,6 +1829,50 @@ sys.exit(spec.get('exit',0))
             err.2.contains("strata-ling32"),
             "expected component engine refusal, got: {}",
             err.2
+        );
+    }
+
+    #[test]
+    fn nemochonk_handoff_recognizes_config_file_and_model_name() {
+        assert_eq!(family_name("nemochonk"), Some("nemochonk"));
+        let base_profile = ServiceProfile {
+            id: "p".into(),
+            name: "nemochonk".into(),
+            base_url: "http://127.0.0.1:8080".into(),
+            install_dir: "/tmp/strata".into(),
+            python_path: String::new(),
+            config_path: String::new(),
+            managed: true,
+        };
+        let ultra = SetupIntent {
+            profile: base_profile.clone(),
+            family: "nemochonk".into(),
+            quant: "Ultra".into(),
+            context: 131072,
+            images: false,
+        };
+        assert_eq!(
+            expected_config_file(&ultra).as_deref(),
+            Some("strata-nemochonk-ultra.json")
+        );
+        assert_eq!(
+            expected_model_name(&ultra).as_deref(),
+            Some("nemochonk-ultra")
+        );
+        let compact = SetupIntent {
+            profile: base_profile,
+            family: "nemochonk".into(),
+            quant: "Compact".into(),
+            context: 131072,
+            images: false,
+        };
+        assert_eq!(
+            expected_config_file(&compact).as_deref(),
+            Some("strata-nemochonk-compact.json")
+        );
+        assert_eq!(
+            expected_model_name(&compact).as_deref(),
+            Some("nemochonk-compact")
         );
     }
 

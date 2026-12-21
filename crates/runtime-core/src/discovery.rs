@@ -1855,7 +1855,7 @@ fn inspect_runtime_directories(
 }
 
 /// Installed shape engine versions for a runtime directory, keyed by shape name
-/// (`q4_lite`, `ling32`). Checks `<root>/components` first, then the per-user component folder.
+/// (`q4_lite`, `ling32`, `nemochonk`). Checks `<root>/components` first, then the per-user component folder.
 pub(crate) fn shape_engine_versions(root: &Path) -> BTreeMap<String, String> {
     shape_engine_versions_on(root, &crate::component_engine::host_platform())
 }
