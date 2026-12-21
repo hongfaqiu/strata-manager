@@ -3297,6 +3297,32 @@ async fn execute(state: Arc<RuntimeState>, j: &mut Journal) -> Result<String, St
     for target in deferred_loads {
         super::spawn_background_load(state.clone(), target, j.task_id.clone());
     }
+    // Best-effort: refresh an already-installed strata-q4-lite shape engine after a real update.
+    if !source_only {
+        match super::shape_engine::refresh_installed_after_runtime_update(state.clone()).await {
+            Ok(Some(task_id)) => {
+                processes::log(
+                    &state.logs,
+                    &j.task_id,
+                    "info",
+                    format!(
+                        "已开始同步更新已安装的 strata-q4-lite 形状引擎（任务 {task_id}）/ Started updating the installed strata-q4-lite shape engine (task {task_id})"
+                    ),
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                processes::log(
+                    &state.logs,
+                    &j.task_id,
+                    "info",
+                    format!(
+                        "未能同步检查已安装的 strata-q4-lite 形状引擎（主引擎更新不受影响）：{error} / Skipped automatic strata-q4-lite shape engine refresh (runtime update succeeded): {error}"
+                    ),
+                );
+            }
+        }
+    }
     Ok(format!(
         "Strata已{}至官方Release v{version}；模型、配置及会话已保留",
         if j.new_install { "安装" } else { "更新" }
