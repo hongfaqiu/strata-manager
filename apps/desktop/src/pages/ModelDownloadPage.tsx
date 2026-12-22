@@ -79,9 +79,10 @@ const familyDescription = (family: string, zh: boolean) => ({
   qwen4: zh ? '35B MoE · Qwen4 系列' : '35B MoE · Qwen4',
   ling32: zh ? '104B MoE（7.4B 激活）' : '104B MoE (7.4B active)',
   nemochonk: zh ? '95B MoE（7B 激活）' : '95B MoE (7B active)',
+  glimmer: zh ? '30B 密集模型 · DFlash-2' : '30B dense · DFlash-2',
 }[family] ?? (zh ? '官方模型' : 'Official model'));
 
-const RELEASE_GATED_VISIBLE_FAMILIES = new Set(['qwen4', 'ling32', 'nemochonk']);
+const RELEASE_GATED_VISIBLE_FAMILIES = new Set(['qwen4', 'ling32', 'nemochonk', 'glimmer']);
 
 /** Official families this platform runs, with only the sizes it offers (a Mac: docs/MAC.md sizes; NVFP4: an NVIDIA card). */
 const platformCatalog = (platform: core.RuntimePackagePlatform, gpus?: string[]) => core.filterCatalogForPlatform(core.MODEL_CATALOG, platform)
@@ -408,6 +409,7 @@ export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallback
         {entry.family === 'qwen4' && <Qwen4Panel language={language} quant={quant} desktop={desktop}/>}
         {entry.family === 'ling32' && <Ling32Panel language={language} quant={quant}/>}
         {entry.family === 'nemochonk' && <NemochonkPanel language={language} quant={quant}/>}
+        {entry.family === 'glimmer' && <GlimmerPanel language={language} quant={quant}/>}
         {entry.family === 'nvfp4' && <Nvfp4Panel language={language} quant={quant} images={images} disk={disk.data}/>}
         {deepseek && <Deepseek41Panel language={language} quant={quant} memoryGB={machineMemoryGB} gpus={gpus} disk={disk.data} recommended={recommendedQuant}/>}
         {entry.fixedContext && !core.catalogContextLocked(entry, runtimeRelease) ? <Deepseek41ContextPreset language={language} quant={quant} context={context} disabled={submitting} onChange={value => setSelection({ context: value })}/> : entry.fixedContext ? <div className="model-download-preset is-locked" data-testid="fixed-context-preset"><Settings2 size={17}/><strong>{text('启动预设', 'Startup preset')}</strong><span>{core.formatContextTokens(entry.fixedContext, language)} {text('上下文（固定）· 图像关闭', 'context (fixed) · Images off')}</span><small>{text('此模型的安装器只支持 8K 文本，速度档与加载方式在“运行配置”中调整。', 'This installer supports 8K text only; set the speed and load mode in the run configuration.')}</small></div> : <details className="model-download-preset" key={entry.id}><summary><Settings2 size={17}/><strong>{text('启动预设', 'Startup preset')}</strong><span>{contextValid ? core.formatContextTokens(context, language) : '—'} {text('上下文', 'context')}{contextValid && core.isExtendedContext(context) ? text(' · 实验性', ' · experimental') : ''} · {images ? text('图像开启', 'Images on') : text('图像关闭', 'Images off')}</span><ChevronRight size={16}/></summary><div className="model-download-preset-body"><div className="model-download-context-presets" role="group" aria-label={text('常用上下文', 'Common contexts')}>{DOWNLOAD_CONTEXT_PRESETS.map(value => <button key={value} type="button" className={context === value ? 'is-selected' : undefined} aria-pressed={context === value} disabled={submitting} onClick={() => setSelection({ context: value })}>{core.formatContextTokens(value, language)}{core.isExtendedContext(value) && <small>{text('实验性', 'exp.')}</small>}</button>)}</div><label><span>{text('上下文长度', 'Context length')}</span><NumberField aria-label={text('上下文长度', 'Context length')} min={512} max={1048576} step={512} value={context} disabled={submitting} onChange={event => setSelection({ context: Number(event.target.value) })}/></label><label className="model-download-image-toggle"><span>{text('启用图像支持', 'Enable image support')}</span><Toggle ariaLabel={text('启用图像支持', 'Enable image support')} checked={images} disabled={!imagesAllowed || submitting} onCheckedChange={images => setSelection({ images })}/></label>{!hasVisionReader && entry.images && <p className="model-download-note" data-testid="model-download-no-vision">{core.engineVisionTextOnly(language)}</p>}{!contextValid && <p role="alert" className="model-download-error">{text('上下文需为 512–1,048,576 的整数。', 'Context must be an integer between 512 and 1,048,576.')}</p>}<p>{text('较长上下文和图像支持可能增加资源占用。', 'Longer context and image support may increase resource use.')}</p></div></details>}
@@ -455,6 +457,16 @@ function NemochonkPanel({ language, quant }: { language: AppLanguage; quant: str
   return <section className="model-download-info-panel model-download-info-note" data-testid="nemochonk-panel" aria-label={text('NemoChonk-Nano-95B-A7B 运行说明', 'NemoChonk-Nano-95B-A7B runtime details')}>
     {info?.qualityNote && <p>{text(info.qualityNote.zh, info.qualityNote.en)}</p>}
     <p>{text('需要 Strata 0.2.35+。', 'Requires Strata 0.2.35+.')}</p>
+  </section>;
+}
+
+/** Meta Muse-Glimmer 1.5 30B runtime note and release floor. */
+function GlimmerPanel({ language, quant }: { language: AppLanguage; quant: string }) {
+  const zh = language === 'zh-CN', text = (cn: string, en: string) => zh ? cn : en;
+  const info = core.MODEL_CATALOG.find(model => model.family === 'glimmer')?.quantInfo[quant];
+  return <section className="model-download-info-panel model-download-info-note" data-testid="glimmer-panel" aria-label={text('Meta Muse-Glimmer 1.5 30B 运行说明', 'Meta Muse-Glimmer 1.5 30B runtime details')}>
+    {info?.qualityNote && <p>{text(info.qualityNote.zh, info.qualityNote.en)}</p>}
+    <p>{text('需要 Strata 0.2.38+ · 含 DFlash-2 草稿模型（1.65 GB），视觉编码器暂未接入 Manager。', 'Requires Strata 0.2.38+ · Includes DFlash-2 draft (1.65 GB); vision encoder is not enabled in Manager yet.')}</p>
   </section>;
 }
 

@@ -61,8 +61,8 @@ pub fn tool_definitions() -> Vec<Value> {
         let input = match *name {
             "strata_logs" => schema(json!({"limit":{"type":"integer","minimum":1,"maximum":500,"default":100}}), &[]),
             "strata_install" => schema(json!({
-                "family":{"type":"string","enum":["qwen","swift","coder","unsloth","qwen36","deepseek41","nvfp4","qwen4","ling32","nemochonk"]},
-                "quant":{"type":"string","enum":["Q2_0","IQ2_XS","IQ3_XXS","IQ3_S","IQ1_M","UD-IQ3_XXS","UD-IQ4_XS","UD-Q4_K_XL","UD-Q5_K_XL","UD-Q6_K_XL","Q8_0","IST-DAS-2.00bpw","IST-DAS-1.75bpw","IST-DAS-2.25bpw","NVFP4","NVFP4-NVIDIA","NVFP4-QAD","Compact","Balanced","Ultra","GSQ-RCO-IQ2_S","GSQ-RCO-IQ3_XXS","GSQ-RCO-IQ3_S","SQ-96"]},
+                "family":{"type":"string","enum":["qwen","swift","coder","unsloth","qwen36","deepseek41","nvfp4","qwen4","ling32","nemochonk","glimmer"]},
+                "quant":{"type":"string","enum":["Q2_0","IQ2_XS","IQ3_XXS","IQ3_S","IQ1_M","UD-IQ3_XXS","UD-IQ4_XS","UD-Q4_K_XL","UD-Q5_K_XL","UD-Q6_K_XL","Q8_0","IST-DAS-2.00bpw","IST-DAS-1.75bpw","IST-DAS-2.25bpw","NVFP4","NVFP4-NVIDIA","NVFP4-QAD","Compact","Balanced","Ultra","GSQ-RCO-IQ2_XS","GSQ-RCO-IQ2_S","GSQ-RCO-IQ3_XXS","GSQ-RCO-IQ3_S","SQ-96","BF16","INT4-Q4_K"]},
                 "context":{"type":"integer","minimum":512,"maximum":1048576,"default":8192},
                 "images":{"type":"boolean","default":false},
                 "confirm":{"type":"boolean","default":false}
@@ -162,6 +162,8 @@ impl InstallArguments {
             "ling32" => crate::disk::ling32::set(&self.quant).is_some() && !self.images,
             // NemoChonk-Nano-95B-A7B (Strata 0.2.35+; vision off in Manager).
             "nemochonk" => crate::disk::nemochonk::set(&self.quant).is_some() && !self.images,
+            // Meta Muse-Glimmer 1.5 30B (Strata 0.2.38+; vision off in Manager).
+            "glimmer" => crate::disk::glimmer::set(&self.quant).is_some() && !self.images,
             _ => false,
         };
         if self.family == crate::disk::ling32::FAMILY && self.images {
@@ -172,6 +174,11 @@ impl InstallArguments {
         if self.family == crate::disk::nemochonk::FAMILY && self.images {
             return Err(
                 "NemoChonk-Nano-95B-A7B 暂不支持在 Manager 内启用图像 / NemoChonk-Nano-95B-A7B does not support enabling images in Manager yet".into(),
+            );
+        }
+        if self.family == crate::disk::glimmer::FAMILY && self.images {
+            return Err(
+                "Meta Muse-Glimmer 1.5 30B 暂不支持在 Manager 内启用图像 / Meta Muse-Glimmer 1.5 30B does not support enabling images in Manager yet".into(),
             );
         }
         if !supported || !(512..=1_048_576).contains(&self.context) {
@@ -617,6 +624,74 @@ mod tests {
         let invalid: InstallArguments = arguments(json!({
             "family": "nemochonk",
             "quant": "SQ-96"
+        }))
+        .unwrap();
+        assert!(invalid.validate().is_err());
+    }
+
+    #[test]
+    fn glimmer_mcp_install_schema_and_validation() {
+        let defs = tool_definitions();
+        let install = defs
+            .iter()
+            .find(|tool| tool["name"] == "strata_install")
+            .unwrap();
+        let families = install["inputSchema"]["properties"]["family"]["enum"]
+            .as_array()
+            .unwrap();
+        assert!(families.iter().any(|v| v == "glimmer"));
+        let quants = install["inputSchema"]["properties"]["quant"]["enum"]
+            .as_array()
+            .unwrap();
+        let mut seen = std::collections::BTreeSet::new();
+        for q in quants {
+            assert!(
+                seen.insert(q.as_str().unwrap()),
+                "duplicate quant in MCP schema: {q}"
+            );
+        }
+        for quant in [
+            "GSQ-RCO-IQ2_XS",
+            "GSQ-RCO-IQ2_S",
+            "GSQ-RCO-IQ3_XXS",
+            "GSQ-RCO-IQ3_S",
+            "NVFP4",
+            "UD-Q4_K_XL",
+            "UD-IQ4_XS",
+            "UD-Q5_K_XL",
+            "UD-Q6_K_XL",
+            "Q8_0",
+            "BF16",
+            "INT4-Q4_K",
+        ] {
+            assert!(quants.iter().any(|v| v == quant), "missing quant {quant}");
+            let ok: InstallArguments = arguments(json!({
+                "family": "glimmer",
+                "quant": quant,
+                "context": 131072,
+                "images": false
+            }))
+            .unwrap();
+            assert!(ok.validate().is_ok(), "validation failed for {quant}");
+        }
+
+        let with_images: InstallArguments = arguments(json!({
+            "family": "glimmer",
+            "quant": "GSQ-RCO-IQ3_S",
+            "images": true
+        }))
+        .unwrap();
+        let err = with_images.validate().unwrap_err();
+        assert!(
+            err.contains("Meta Muse-Glimmer 1.5 30B")
+                && err.contains("图像")
+                && err.contains("images"),
+            "unexpected images refusal: {err}"
+        );
+
+        let invalid: InstallArguments = arguments(json!({
+            "family": "glimmer",
+            "quant": "Ultra"
         }))
         .unwrap();
         assert!(invalid.validate().is_err());

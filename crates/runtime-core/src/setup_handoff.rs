@@ -280,6 +280,7 @@ fn family_name(family: &str) -> Option<&'static str> {
         "qwen4" => Some(crate::disk::qwen4::UPSTREAM_FAMILY), // strata_control/qwen4_family.py FAMILY
         "ling32" => Some(crate::disk::ling32::UPSTREAM_FAMILY), // strata_control/ling32_family.py FAMILY
         "nemochonk" => Some(crate::disk::nemochonk::UPSTREAM_FAMILY), // strata_control/nemochonk_family.py FAMILY
+        "glimmer" => Some(crate::disk::glimmer::UPSTREAM_FAMILY), // strata_control/glimmer_family.py FAMILY
         // Manager's ORCA.md import (orca_import.rs), not a setup.py family.
         "orca" => Some("orcarouter-qwen3.8-flash-next-uncensored"),
         _ => None,
@@ -325,6 +326,10 @@ fn expected_config_file(intent: &SetupIntent) -> Option<String> {
     }
     if intent.family == crate::disk::nemochonk::FAMILY {
         return crate::disk::nemochonk::set(&intent.quant)
+            .map(|set| format!("strata-{}.json", set.tag()));
+    }
+    if intent.family == crate::disk::glimmer::FAMILY {
+        return crate::disk::glimmer::set(&intent.quant)
             .map(|set| format!("strata-{}.json", set.tag()));
     }
     None
@@ -1873,6 +1878,50 @@ sys.exit(spec.get('exit',0))
         assert_eq!(
             expected_model_name(&compact).as_deref(),
             Some("nemochonk-compact")
+        );
+    }
+
+    #[test]
+    fn glimmer_handoff_recognizes_config_file_and_model_name() {
+        assert_eq!(family_name("glimmer"), Some("glimmer"));
+        let base_profile = ServiceProfile {
+            id: "p".into(),
+            name: "glimmer".into(),
+            base_url: "http://127.0.0.1:8080".into(),
+            install_dir: "/tmp/strata".into(),
+            python_path: String::new(),
+            config_path: String::new(),
+            managed: true,
+        };
+        let iq3s = SetupIntent {
+            profile: base_profile.clone(),
+            family: "glimmer".into(),
+            quant: "GSQ-RCO-IQ3_S".into(),
+            context: 131072,
+            images: false,
+        };
+        assert_eq!(
+            expected_config_file(&iq3s).as_deref(),
+            Some("strata-glimmer-gsq-rco-iq3_s.json")
+        );
+        assert_eq!(
+            expected_model_name(&iq3s).as_deref(),
+            Some("glimmer-gsq-rco-iq3_s")
+        );
+        let meta = SetupIntent {
+            profile: base_profile,
+            family: "glimmer".into(),
+            quant: "INT4-Q4_K".into(),
+            context: 131072,
+            images: false,
+        };
+        assert_eq!(
+            expected_config_file(&meta).as_deref(),
+            Some("strata-glimmer-int4-q4_k.json")
+        );
+        assert_eq!(
+            expected_model_name(&meta).as_deref(),
+            Some("glimmer-int4-q4_k")
         );
     }
 

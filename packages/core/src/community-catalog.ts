@@ -39,6 +39,12 @@ export const SETUP_FAMILY_QUANTS: Record<string, readonly string[]> = {
   ling32: ['SQ-96'],
   // NemoChonk-Nano-95B-A7B (Strata 0.2.35+, upstream --family nemochonk): Ultra / Compact .strata.
   nemochonk: ['Ultra', 'Compact'],
+  // Meta Muse-Glimmer 1.5 30B (Strata 0.2.38+, upstream --family glimmer): 12 official GGUF builds + DFlash-2 draft.
+  glimmer: [
+    'GSQ-RCO-IQ2_XS', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S',
+    'NVFP4', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'Q8_0', 'BF16',
+    'INT4-Q4_K',
+  ],
 };
 export const setupSupports = (family: string, quant: string) => !!SETUP_FAMILY_QUANTS[family]?.includes(quant);
 

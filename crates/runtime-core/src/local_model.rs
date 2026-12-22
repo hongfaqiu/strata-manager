@@ -91,23 +91,26 @@ pub fn setup_supports(family: &str, quant: &str) -> bool {
         "ling32" => crate::disk::ling32::set(quant).is_some(),
         // Strata 0.2.35+ NemoChonk-Nano-95B-A7B (upstream --family nemochonk): Ultra / Compact .strata.
         "nemochonk" => crate::disk::nemochonk::set(quant).is_some(),
+        // Strata 0.2.38+ Meta Muse-Glimmer 1.5 30B (upstream --family glimmer): 12 official GGUF builds + DFlash-2 draft.
+        "glimmer" => crate::disk::glimmer::set(quant).is_some(),
         _ => false,
     }
 }
 
 /// Map Manager's internal family id to the `--family` argument upstream `setup.py` expects.
 /// Qwen4-35B-A3B uses `qwen4` internally (`qwen4-35b-a3b` upstream); Ling-3.2-Air uses `ling32` (`ling-3.2-air` upstream);
-/// NemoChonk-Nano-95B-A7B uses `nemochonk` both internally and upstream.
+/// NemoChonk-Nano-95B-A7B uses `nemochonk` and Meta Muse-Glimmer 1.5 30B uses `glimmer` both internally and upstream.
 pub fn setup_cli_family(family: &str) -> &str {
     match family {
         "qwen4" => crate::disk::qwen4::UPSTREAM_FAMILY,
         "ling32" => crate::disk::ling32::UPSTREAM_FAMILY,
         "nemochonk" => crate::disk::nemochonk::UPSTREAM_FAMILY,
+        "glimmer" => crate::disk::glimmer::UPSTREAM_FAMILY,
         other => other,
     }
 }
 
-const FAMILIES: [&str; 10] = [
+const FAMILIES: [&str; 11] = [
     "qwen",
     "swift",
     "coder",
@@ -118,8 +121,9 @@ const FAMILIES: [&str; 10] = [
     "qwen4",
     "ling32",
     "nemochonk",
+    "glimmer",
 ];
-const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，Ornith-1.5-35B-A3B 的 Q4_K_M、Q5_K_M、Q6_K、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA），Qwen4-35B-A3B 的 Compact、Balanced、Ultra（.strata）与 Unsloth UD-Q4_K_XL、UD-IQ4_XS、UD-IQ3_XXS（Strata 0.2.26+），inclusionAI Ling-3.2-Air 的 SQ-96（.strata，Strata 0.2.25+；上游 setup.py #444），以及 NemoChonk-Nano-95B-A7B 的 Ultra、Compact（.strata，Strata 0.2.35+）";
+const SUPPORTED_GGUFS: &str = "Strata 只能运行 ISTA-DASLab 的 GSQ-RCO 文件（Qwen3.8-Flash-Next Q2_0、IQ2_XS、IQ3_XXS、IQ3_S；Swift 1.5；Coder IQ1_M）、Unsloth 的 UD-IQ1_M、UD-Q2_0、UD-IQ2_XS、UD-Q2_K_XL、UD-IQ3_XXS、UD-Q3_K_XL、UD-IQ4_XS-v31、UD-IQ4_XS、UD-Q4_K_XL、UD-Q5_K_XL、UD-Q6_K_XL、Q8_0，agentionai 的 Gyro 量化（Qwen3.8-Flash-Next-Gyro-S TQ1_0、Gyro-M TQ2_0），Qwen3.6-35B-A3B 的 UD-Q4_K_XL、UD-Q6_K_XL、Q8_0，Ornith-1.5-35B-A3B 的 Q4_K_M、Q5_K_M、Q6_K、Q8_0，DeepSeek-V4.1-Flash 的官方 IST-DAS 和 UD-IQ1_S / UD-IQ1_M 文件，Qwen3.8-Flash-Next 的 NVFP4 现成包（NVFP4、NVFP4-NVIDIA、NVFP4-QAD，仅 NVIDIA），Qwen4-35B-A3B 的 Compact、Balanced、Ultra（.strata）与 Unsloth UD-Q4_K_XL、UD-IQ4_XS、UD-IQ3_XXS（Strata 0.2.26+），inclusionAI Ling-3.2-Air 的 SQ-96（.strata，Strata 0.2.25+；上游 setup.py #444），NemoChonk-Nano-95B-A7B 的 Ultra、Compact（.strata，Strata 0.2.35+），以及 Meta Muse-Glimmer 1.5 30B 的 GSQ-RCO-IQ2_XS..IQ3_S、NVFP4、UD-Q4_K_XL..BF16 与 INT4-Q4_K（Strata 0.2.38+）";
 const MAX_ENTRIES: usize = 4096;
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -2398,5 +2402,39 @@ mod tests {
         );
         assert_eq!(ram, 16.0);
         assert_eq!(setup_cli_family("nemochonk"), "nemochonk");
+    }
+
+    #[test]
+    fn glimmer_setup_supports_and_cli_family_mapping() {
+        for quant in [
+            "GSQ-RCO-IQ2_XS",
+            "GSQ-RCO-IQ2_S",
+            "GSQ-RCO-IQ3_XXS",
+            "GSQ-RCO-IQ3_S",
+            "NVFP4",
+            "UD-Q4_K_XL",
+            "UD-IQ4_XS",
+            "UD-Q5_K_XL",
+            "UD-Q6_K_XL",
+            "Q8_0",
+            "BF16",
+            "INT4-Q4_K",
+        ] {
+            assert!(setup_supports("glimmer", quant), "should support {quant}");
+        }
+        assert!(!setup_supports("glimmer", "Ultra"));
+        assert!(!setup_supports("glimmer", "SQ-96"));
+        let (tag, names, bytes, ram) = disk::model_spec("glimmer", "GSQ-RCO-IQ3_S").unwrap();
+        assert_eq!(tag, "glimmer-gsq-rco-iq3_s");
+        assert_eq!(
+            names,
+            vec![
+                "Muse-Glimmer-1.5-30B-GSQ-RCO-IQ3_S.gguf".to_owned(),
+                "dflash-Muse-Glimmer-1.5-30B-Q4_K.gguf".to_owned(),
+            ]
+        );
+        assert_eq!(bytes, 13_442_362_880 + 1_645_665_280);
+        assert_eq!(ram, 16.0);
+        assert_eq!(setup_cli_family("glimmer"), "glimmer");
     }
 }

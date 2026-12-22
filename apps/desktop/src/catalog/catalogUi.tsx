@@ -99,6 +99,7 @@ export function MacBlockNotes({ models, platform, gpus, copy }: { models: { fami
     {reasons.has('macFamily') && <BlockNote reason="macFamily" source={core.UPSTREAM_MAC_LIMITS_SOURCE} copy={copy}/>}
     {platform === 'macos' && models.some(model => model.family === 'ling32') && <p className="cat-block" data-testid="mac-ling32-unavailable">{copy.macLing32}</p>}
     {platform === 'macos' && models.some(model => model.family === 'nemochonk') && <p className="cat-block" data-testid="mac-nemochonk-unavailable">{copy.macNemochonk}</p>}
+    {platform === 'macos' && models.some(model => model.family === 'glimmer') && <p className="cat-block" data-testid="mac-glimmer-unavailable">{copy.macGlimmer}</p>}
     {reasons.has('macInstaller') && <p className="cat-block" data-testid="mac-unsloth-installer">{copy.macUnslothInstaller} <a href={core.UPSTREAM_MAC_APP_SOURCE} target="_blank" rel="noreferrer">MAC.md<ArrowUpRight size={11}/></a></p>}
   </>;
 }

@@ -32,6 +32,8 @@ export interface CatalogCopy {
   macLing32: string;
   /** NemoChonk has an upstream Mac engine, but Manager's Mac flow still pins 0.1.47 and does not install shape engines (same restriction as ling32). */
   macNemochonk: string;
+  /** Meta Muse-Glimmer has an upstream Mac engine, but Manager's Mac flow still pins 0.1.47 and does not install shape engines. */
+  macGlimmer: string;
   colModel: string; colSpeed: string;
   stats: (downloads: number, likes: number) => string;
 }
@@ -105,6 +107,8 @@ const zh: CatalogCopy = {
   macLing32: 'Ling-3.2-Air 在 Mac 暂不可用：Manager 的 Mac 流程目前固定使用 0.1.47 引擎、未接入 shape 引擎（strata-ling32）安装；上游 Metal 引擎建议 ≥120 GiB 统一内存。',
   // NemoChonk has an upstream Mac engine, but Manager's Mac flow still pins engine 0.1.47 and does not install shape engines.
   macNemochonk: 'NemoChonk-Nano-95B-A7B 在 Mac 暂不可用：Manager 的 Mac 流程目前固定使用 0.1.47 引擎、未接入 shape 引擎（strata-nemochonk）安装。',
+  // Meta Muse-Glimmer has an upstream Mac engine, but Manager's Mac flow still pins engine 0.1.47 and does not install shape engines.
+  macGlimmer: 'Meta Muse-Glimmer 1.5 30B 在 Mac 暂不可用：Manager 的 Mac 流程目前固定使用 0.1.47 引擎、未接入 shape 引擎（strata-glimmer）安装。',
   colModel: '模型与量化', colSpeed: '速度（估算）',
   stats: (downloads, likes) => `${k(downloads)} 次下载 · ${k(likes)} 赞`,
 };
@@ -176,6 +180,8 @@ const en: CatalogCopy = {
   macLing32: 'Ling-3.2-Air is not available on Mac in Manager yet: Manager’s Mac flow currently pins engine 0.1.47 and does not install shape engines (strata-ling32); upstream’s Metal engine recommends ≥120 GiB of unified memory.',
   // NemoChonk has an upstream Mac engine, but Manager's Mac flow still pins engine 0.1.47 and does not install shape engines.
   macNemochonk: 'NemoChonk-Nano-95B-A7B is not available on Mac in Manager yet: Manager’s Mac flow currently pins engine 0.1.47 and does not install shape engines (strata-nemochonk).',
+  // Meta Muse-Glimmer has an upstream Mac engine, but Manager's Mac flow still pins engine 0.1.47 and does not install shape engines.
+  macGlimmer: 'Meta Muse-Glimmer 1.5 30B is not available on Mac in Manager yet: Manager’s Mac flow currently pins engine 0.1.47 and does not install shape engines (strata-glimmer).',
   colModel: 'Model and quantization', colSpeed: 'Speed (est.)',
   stats: (downloads, likes) => `${k(downloads)} downloads · ${k(likes)} likes`,
 };
