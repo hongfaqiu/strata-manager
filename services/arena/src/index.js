@@ -196,6 +196,7 @@ async function deleteMine(request, env, now) {
   ]);
   // Withdrawn runs leave the public aggregates right away as well.
   if (r.meta?.changes) await recompute(env, now);
+  else clearCache(env);
   return json({ deleted: r.meta?.changes ?? 0, unregistered: true });
 }
 
@@ -207,12 +208,17 @@ async function inChunks(env, stmts, size = 90) { for (let i = 0; i < stmts.lengt
 
 /** Reputation pass, then aggregates from counting runs only: verified evidence (or maintainer trust), unflagged; seed rows always count. */
 export async function recompute(env, now = Date.now()) {
-  const { results: installs } = await env.DB.prepare('SELECT key_id, override, status, trust, runs, days, flagged, consistent, compared, corroborated FROM installs').all();
+  const { results: installs } = await env.DB.prepare('SELECT key_id, override, status, trust, runs, verified, days, flagged, consistent, compared, corroborated FROM installs').all();
   const { results: subs } = await env.DB.prepare(`SELECT ${SUB_COLUMNS} FROM submissions WHERE hidden = 0 AND received_at >= ?`).bind(now - RETENTION_MS).all();
   const { installs: verdicts, flags, counts } = evaluate(installs, subs);
   const updates = [];
   for (const inst of installs) {
     const v = verdicts.get(inst.key_id);
+    if (
+      inst.status === v.status && inst.trust === v.trust && inst.runs === v.runs
+      && inst.verified === v.verified && inst.days === v.days && inst.flagged === v.flagged
+      && inst.consistent === v.consistent && inst.compared === v.compared && inst.corroborated === v.corroborated
+    ) continue;
     updates.push(env.DB.prepare('UPDATE installs SET status = ?, trust = ?, runs = ?, verified = ?, days = ?, flagged = ?, consistent = ?, compared = ?, corroborated = ?, computed_at = ? WHERE key_id = ?')
       .bind(v.status, v.trust, v.runs, v.verified, v.days, v.flagged, v.consistent, v.compared, v.corroborated, now, inst.key_id));
   }
@@ -227,10 +233,13 @@ export async function recompute(env, now = Date.now()) {
   const pending = new Set(subs.filter(s => !s.seed && !publicInstalls.has(s.install_hash)).map(s => s.install_hash));
   const summary = { computedAt: now, machines: publicInstalls.size, runs: counting.filter(s => !s.seed).length, pendingMachines: pending.size,
     groups: groups.map(({ rows, ...g }) => ({ ...g, top: rows.slice(0, 3).map(r => ({ hw: r.hw, params: r.params, seed: r.seed, machines: r.machines, decode: r.decode })) })) };
-  await env.DB.batch([env.DB.prepare('DELETE FROM aggregates'), env.DB.prepare('INSERT INTO aggregates (key, json, computed_at) VALUES (?, ?, ?)').bind('groups', JSON.stringify(summary), now),
-    env.DB.prepare('INSERT INTO aggregates (key, json, computed_at) VALUES (?, ?, ?)').bind('all', JSON.stringify(groups), now),
-    env.DB.prepare('INSERT INTO aggregates (key, json, computed_at) VALUES (?, ?, ?)').bind('official', JSON.stringify({ computedAt: now,
-      machines: new Set(officialRuns.map(s => s.install_hash)).size, runs: officialRuns.length, groups: official }), now)]);
+  await env.DB.batch([
+    env.DB.prepare('INSERT OR REPLACE INTO aggregates (key, json, computed_at) VALUES (?, ?, ?)').bind('groups', JSON.stringify(summary), now),
+    env.DB.prepare('INSERT OR REPLACE INTO aggregates (key, json, computed_at) VALUES (?, ?, ?)').bind('all', JSON.stringify(groups), now),
+    env.DB.prepare('INSERT OR REPLACE INTO aggregates (key, json, computed_at) VALUES (?, ?, ?)').bind('official', JSON.stringify({ computedAt: now,
+      machines: new Set(officialRuns.map(s => s.install_hash)).size, runs: officialRuns.length, groups: official }), now),
+  ]);
+  clearCache(env);
   return summary;
 }
 
@@ -264,11 +273,51 @@ export async function maintain(env, now = Date.now()) {
   return recompute(env, now);
 }
 
+const MEM_CACHE_TTL_MS = 30_000;
+const MEM_STALE_MAX_MS = 10 * 60_000;
+const D1_RETRY_DELAY_MS = 150;
+const dbCache = new WeakMap();
+function cacheFor(env) {
+  if (!env?.DB || typeof env.DB !== 'object') return null;
+  let map = dbCache.get(env.DB);
+  if (!map) { map = new Map(); dbCache.set(env.DB, map); }
+  return map;
+}
+function clearCache(env) {
+  cacheFor(env)?.clear();
+}
+const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function readAggregateRow(env, key) {
+  const query = () => env.DB.prepare('SELECT json, computed_at FROM aggregates WHERE key = ?').bind(key).first();
+  try {
+    return await query();
+  } catch (firstErr) {
+    await delay(D1_RETRY_DELAY_MS);
+    try {
+      return await query();
+    } catch (secondErr) {
+      console.error('aggregate read failed after retry', key, firstErr, secondErr);
+      throw secondErr;
+    }
+  }
+}
 async function cached(env, key) {
-  const row = await env.DB.prepare('SELECT json, computed_at FROM aggregates WHERE key = ?').bind(key).first();
-  return row ? JSON.parse(row.json) : null;
+  const now = Date.now();
+  const map = cacheFor(env);
+  const entry = map?.get(key);
+  if (entry && now - entry.at < MEM_CACHE_TTL_MS) return entry.value;
+  try {
+    const row = await readAggregateRow(env, key);
+    const value = row ? JSON.parse(row.json) : null;
+    map?.set(key, { value, at: now });
+    return value;
+  } catch {
+    if (entry && now - entry.at < MEM_STALE_MAX_MS) return entry.value;
+    throw new ArenaError(503, 'db_unavailable');
+  }
 }
 const PUBLIC_CACHE = { ...CORS, 'Cache-Control': 'public, max-age=60' };
+const PUBLIC_GET_PATHS = new Set(['/v1/groups', '/v1/leaderboard', '/v1/official', '/v1/recommend']);
 
 // ---------- maintainer ----------
 async function requireAdmin(request, env) {
@@ -372,8 +421,21 @@ export default {
     const url = new URL(request.url);
     // Everything outside /v1 is the website (or, on the API host, a redirect to it).
     if (env.ASSETS && !isApiPath(url.pathname)) return serveSite(request, env, url);
-    try { return await route(request, env, ctx, Date.now()); } catch (e) { return fail(e); }
+    const edgeCache = request.method === 'GET' && PUBLIC_GET_PATHS.has(url.pathname) && typeof caches !== 'undefined' ? caches.default : null;
+    const cacheKey = edgeCache ? new Request(url.toString(), { method: 'GET' }) : null;
+    if (edgeCache && cacheKey) {
+      const hit = await edgeCache.match(cacheKey);
+      if (hit) return hit;
+    }
+    try {
+      const response = await route(request, env, ctx, Date.now());
+      if (edgeCache && cacheKey && response.status === 200) {
+        const put = edgeCache.put(cacheKey, response.clone()).catch(() => {});
+        if (ctx?.waitUntil) ctx.waitUntil(put); else await put;
+      }
+      return response;
+    } catch (e) { return fail(e); }
   },
   async scheduled(event, env, ctx) { ctx.waitUntil(maintain(env)); },
 };
-export { route };
+export { route, clearCache };
