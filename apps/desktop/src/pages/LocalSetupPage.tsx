@@ -31,12 +31,21 @@ const sameCandidate = (candidate: LocalCandidate, id?: string, configPath?: stri
 const configOption = (candidate: LocalCandidate, flag: string) => {
   const args = candidate.config?.args;
   if (!Array.isArray(args)) return undefined;
-  const index = args.indexOf(flag);
-  const value = index >= 0 ? args[index + 1] : undefined;
-  return typeof value === 'string' && !value.startsWith('-') ? value : undefined;
+  let value: string | undefined;
+  for (let index = 0; index < args.length; index++) {
+    const arg = args[index];
+    if (arg === flag) {
+      const next = args[index + 1];
+      if (typeof next === 'string' && !next.startsWith('-')) value = next;
+    } else if (typeof arg === 'string' && arg.startsWith(`${flag}=`)) {
+      const inline = arg.slice(flag.length + 1).trim();
+      if (inline) value = inline;
+    }
+  }
+  return value;
 };
 const configSummary = (candidate: LocalCandidate, language: AppLanguage) => {
-  const context = configOption(candidate, '--max-context');
+  const context = configOption(candidate, '--max-context') ?? configOption(candidate, '--max-ctx') ?? configOption(candidate, '--ctx');
   const parallel = candidate.config?.parallel;
   const kv = configOption(candidate, '--kv');
   return [context && `${language === 'zh-CN' ? '上下文' : 'Context'} ${Number(context).toLocaleString(language)}`,

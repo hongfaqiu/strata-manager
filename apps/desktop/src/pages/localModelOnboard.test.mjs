@@ -65,3 +65,10 @@ test('a catalog quant already on disk shows 本机已有 and 直接使用', () =
   assert.match(page, /live\.onDisk \? onboard\.onDisk/);
   assert.match(page, /data-testid="use-downloaded-model"[^>]*onClick=\{\(\) => useExisting\(selectedOnDisk\)\}><HardDrive size=\{18\}\/>\{onboard\.useDirect\}/);
 });
+
+test('model card summaries recognise --max-context, --max-ctx and --ctx', () => {
+  const localSetup = read('./LocalSetupPage.tsx');
+  assert.match(manager, /option\('--max-context'\) \?\? option\('--max-ctx'\) \?\? option\('--ctx'\)/);
+  assert.match(localSetup, /arg\.startsWith\(`\$\{flag\}=`\)/);
+  assert.match(localSetup, /configOption\(candidate, '--max-context'\) \?\? configOption\(candidate, '--max-ctx'\) \?\? configOption\(candidate, '--ctx'\)/);
+});

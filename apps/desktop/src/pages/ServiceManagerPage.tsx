@@ -173,7 +173,7 @@ const modelDeletionProfiles = (configurations: LocalModelConfiguration[]) => {
 const configurationSummary = (config: JsonObject | null | undefined, language: AppLanguage) => {
   const args = Array.isArray(config?.args) ? config.args : [];
   const option = (flag: string) => { let value: string | undefined; for (let index = 0; index < args.length; index++) { const arg = args[index]; if (arg === flag) { const next = textValue(args[index + 1]); if (next && !next.startsWith('-')) value = next; } else if (typeof arg === 'string' && arg.startsWith(`${flag}=`)) value = textValue(arg.slice(flag.length + 1)); } return value; };
-  const context = option('--max-context');
+  const context = option('--max-context') ?? option('--max-ctx') ?? option('--ctx');
   const kv = option('--kv');
   const parallel = textValue(config?.parallel) ?? option('--parallel');
   const model = option('--native') ?? option('--model') ?? option('-m') ?? option('--pack');

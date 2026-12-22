@@ -46,7 +46,7 @@ These are pitfalls the author explicitly documented in the original repository â
 3. **Set `--max-context 131072` explicitly.** Without it the engine caps the context at 32,768 on first launch.
 4. **Native MTP replaces the older external DFlash2 drafter.** The author uses `--spec 4 --spec-min-p 0.5`. Do not reuse an older-guide wrapper that strips `--mtp` and injects DFlash2 flags.
 5. **The wrapper injects and strips no flags.** All launch flags live in the model card `config.json`; the wrapper only enters the container and sets the library path.
-6. **Do not click "Repair" or "Update Engine" in Manager.** The author notes this overwrites the `engine/strata` wrapper with the stock binary (which has no `gfx906` support); restore the wrapper from step 6 of the original repository if it happens.
+6. **Do not click "Repair" or "Update Engine" in Manager** (applies through [v0.2.68](https://github.com/hongfaqiu/strata-manager/releases/tag/v0.2.68)). The author notes this overwrites the `engine/strata` wrapper with the stock binary (which has no `gfx906` support); restore the wrapper from step 6 of the original repository if it happens.
 7. **Pack the main model with `--compat-bf16`.** The author notes 302 service tensors in the Unsloth build are Q8_0 while the engine needs BF16, so the pack fails without it.
 8. **Port 8080 is exclusive.** Old and new cards cannot run at the same time; check the port is free before launching.
 

@@ -46,7 +46,7 @@
 3. **`--max-context 131072` 要显式写出**。不写的话，引擎首次启动会把上下文封顶在 32,768。
 4. **用原生 MTP 取代旧的 DFlash2 外部草稿**。作者用 `--spec 4 --spec-min-p 0.5`，不要复用旧指南里会剥离 `--mtp`、注入 DFlash2 参数的 wrapper。
 5. **wrapper 不注入也不剥离任何 flag**。所有启动参数都写在模型卡片的 `config.json` 里；wrapper 只负责进入容器并设置库路径。
-6. **不要在 Manager 里点“修复”或“更新引擎”**。作者指出这会用官方二进制覆盖 `engine/strata` 包装脚本（该二进制不支持 `gfx906`），需要时从原仓库第 6 步恢复 wrapper。
+6. **不要在 Manager 里点“修复”或“更新引擎”**（截至 [v0.2.68](https://github.com/hongfaqiu/strata-manager/releases/tag/v0.2.68) 适用）。作者指出这会用官方二进制覆盖 `engine/strata` 包装脚本（该二进制不支持 `gfx906`），需要时从原仓库第 6 步恢复 wrapper。
 7. **打包主模型要加 `--compat-bf16`**。作者说明 Unsloth 版本里 302 个服务张量是 Q8_0，引擎要求 BF16，不加会报错。
 8. **端口 8080 独占**。新旧卡片不能同时运行，启动前先确认 8080 没被占用。
 
