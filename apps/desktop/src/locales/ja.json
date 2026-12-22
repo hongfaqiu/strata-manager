@@ -780,5 +780,11 @@
   "appUpdateSourceFallback": "フォールバック",
   "appUpdateSourceSelected": "選択済み",
   "appUpdateSourceSummary": "更新元：{{reason}} · {{name}}",
-  "appUpdateFallbackOrder": "失敗時のフォールバック順：{{chain}}"
+  "appUpdateFallbackOrder": "失敗時のフォールバック順：{{chain}}",
+  "chatDefaults": "チャットの既定設定",
+  "engineTrialRolledBack": "新しいエンジンの試験起動に失敗したため、前のバージョンを復元しました",
+  "monitorRefresh": "モニター更新間隔",
+  "monitorSettings": "デスクトップモニター",
+  "updateBackgroundHint": "このウィンドウを閉じても更新はバックグラウンドで継続されます。進捗はタイトルバーのバージョン番号をクリックして確認できます。",
+  "updateContinueInBackground": "バックグラウンドで続行"
 }

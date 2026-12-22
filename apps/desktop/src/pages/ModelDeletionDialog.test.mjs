@@ -5,9 +5,16 @@ import vm from 'node:vm';
 import ts from 'typescript';
 import * as modelGroups from '../../../../packages/core/src/model-groups.ts';
 import { runtimeVersions } from '../runtimeVersionsForTests.mjs';
+import { serviceManagerText } from './ServiceManagerStrings.ts';
+import { localizeRuntimeError } from '../errorLocalization.ts';
 const { configurationPathKey, groupLocalModels, modelAssetKey } = modelGroups;
 // Version-aware helpers, translation and the stored preference used by the model list.
-const versionDependencies = { 'react-i18next': { useTranslation: () => ({ t: key => key }) }, '../useShowAllVersions': { useShowAllVersions: () => [false, () => {}] } };
+const versionDependencies = {
+  'react-i18next': { useTranslation: () => ({ t: key => key }) },
+  '../useShowAllVersions': { useShowAllVersions: () => [false, () => {}] },
+  './ServiceManagerStrings': { serviceManagerText },
+  '../errorLocalization': { localizeRuntimeError },
+};
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };

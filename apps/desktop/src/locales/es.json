@@ -780,5 +780,11 @@
   "appUpdateSourceFallback": "Respaldo",
   "appUpdateSourceSelected": "Seleccionado",
   "appUpdateSourceSummary": "Origen de la actualización: {{reason}} · {{name}}",
-  "appUpdateFallbackOrder": "Orden de respaldo si hay error: {{chain}}"
+  "appUpdateFallbackOrder": "Orden de respaldo si hay error: {{chain}}",
+  "chatDefaults": "Valores predeterminados del chat",
+  "engineTrialRolledBack": "el inicio de prueba del nuevo motor falló y se restauró la versión anterior",
+  "monitorRefresh": "Actualización del monitor",
+  "monitorSettings": "Monitor de escritorio",
+  "updateBackgroundHint": "Puedes cerrar esta ventana. La actualización seguirá en segundo plano; haz clic en el número de versión de la barra de título para ver el progreso.",
+  "updateContinueInBackground": "Continuar en segundo plano"
 }

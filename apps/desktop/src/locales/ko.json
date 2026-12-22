@@ -780,5 +780,11 @@
   "appUpdateSourceFallback": "대체",
   "appUpdateSourceSelected": "선택됨",
   "appUpdateSourceSummary": "업데이트 소스: {{reason}} · {{name}}",
-  "appUpdateFallbackOrder": "실패 시 대체 순서: {{chain}}"
+  "appUpdateFallbackOrder": "실패 시 대체 순서: {{chain}}",
+  "chatDefaults": "채팅 기본값",
+  "engineTrialRolledBack": "새 엔진의 시험 실행에 실패하여 이전 버전으로 복원했습니다",
+  "monitorRefresh": "모니터 새로고침",
+  "monitorSettings": "데스크톱 모니터",
+  "updateBackgroundHint": "이 창을 닫아도 업데이트가 백그라운드에서 계속됩니다. 제목 표시줄의 버전 번호를 클릭하면 진행 상황을 확인할 수 있습니다.",
+  "updateContinueInBackground": "백그라운드에서 계속"
 }

@@ -780,5 +780,11 @@
   "appUpdateSourceFallback": "備援",
   "appUpdateSourceSelected": "已選來源",
   "appUpdateSourceSummary": "更新來源：{{reason}} · {{name}}",
-  "appUpdateFallbackOrder": "失敗時依序備援：{{chain}}"
+  "appUpdateFallbackOrder": "失敗時依序備援：{{chain}}",
+  "chatDefaults": "聊天預設值",
+  "engineTrialRolledBack": "新引擎試啟動未通過，已自動恢復原版本",
+  "monitorRefresh": "監控重新整理",
+  "monitorSettings": "桌面監控",
+  "updateBackgroundHint": "關閉這個視窗後更新會在背景繼續；點擊標題列的版本號可隨時查看進度。",
+  "updateContinueInBackground": "在背景繼續"
 }

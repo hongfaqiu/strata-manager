@@ -780,5 +780,11 @@
   "appUpdateSourceFallback": "Repli",
   "appUpdateSourceSelected": "Sélectionnée",
   "appUpdateSourceSummary": "Source de la mise à jour : {{reason}} · {{name}}",
-  "appUpdateFallbackOrder": "Ordre de repli en cas d’échec : {{chain}}"
+  "appUpdateFallbackOrder": "Ordre de repli en cas d’échec : {{chain}}",
+  "chatDefaults": "Paramètres par défaut du chat",
+  "engineTrialRolledBack": "le démarrage d’essai du nouveau moteur a échoué et la version précédente a été restaurée",
+  "monitorRefresh": "Actualisation du moniteur",
+  "monitorSettings": "Moniteur de bureau",
+  "updateBackgroundHint": "Vous pouvez fermer cette fenêtre. La mise à jour se poursuivra en arrière-plan ; cliquez sur le numéro de version dans la barre de titre pour suivre la progression.",
+  "updateContinueInBackground": "Continuer en arrière-plan"
 }

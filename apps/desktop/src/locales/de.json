@@ -780,5 +780,11 @@
   "appUpdateSourceFallback": "Rückfall",
   "appUpdateSourceSelected": "Ausgewählt",
   "appUpdateSourceSummary": "Updatequelle: {{reason}} · {{name}}",
-  "appUpdateFallbackOrder": "Reihenfolge der Ersatzquellen bei Fehler: {{chain}}"
+  "appUpdateFallbackOrder": "Reihenfolge der Ersatzquellen bei Fehler: {{chain}}",
+  "chatDefaults": "Chat-Standardwerte",
+  "engineTrialRolledBack": "Der Teststart der neuen Engine ist fehlgeschlagen; die vorherige Version wurde wiederhergestellt",
+  "monitorRefresh": "Monitor-Aktualisierung",
+  "monitorSettings": "Desktop-Monitor",
+  "updateBackgroundHint": "Du kannst dieses Fenster schließen. Die Aktualisierung läuft im Hintergrund weiter; klicke zum Prüfen auf die Versionsnummer in der Titelleiste.",
+  "updateContinueInBackground": "Im Hintergrund fortsetzen"
 }

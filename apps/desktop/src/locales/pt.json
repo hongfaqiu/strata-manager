@@ -780,5 +780,11 @@
   "appUpdateSourceFallback": "Reserva",
   "appUpdateSourceSelected": "Selecionada",
   "appUpdateSourceSummary": "Origem da atualização: {{reason}} · {{name}}",
-  "appUpdateFallbackOrder": "Ordem de reserva em caso de erro: {{chain}}"
+  "appUpdateFallbackOrder": "Ordem de reserva em caso de erro: {{chain}}",
+  "chatDefaults": "Padrões do chat",
+  "engineTrialRolledBack": "a inicialização de teste do novo motor falhou e a versão anterior foi restaurada",
+  "monitorRefresh": "Atualização do monitor",
+  "monitorSettings": "Monitor da área de trabalho",
+  "updateBackgroundHint": "Você pode fechar esta janela. A atualização continuará em segundo plano; clique no número da versão na barra de título para acompanhar o progresso.",
+  "updateContinueInBackground": "Continuar em segundo plano"
 }

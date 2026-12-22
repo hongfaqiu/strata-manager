@@ -1,10 +1,10 @@
-import { OBSERVER_MODE_LABELS, type AppLanguage } from "@strata-manager/core";
+import { observerModeLabel, type AppLanguage } from "@strata-manager/core";
 import { useEffect, useRef, useState } from 'react';
 import { Activity, AlertTriangle, CheckCircle2, ChevronLeft, ChevronRight, Download, ExternalLink, LoaderCircle, RefreshCw } from 'lucide-react';
 import type { ApiAnalyticsClient, ApiAnalyticsCoverage, ApiAnalyticsQuery, ApiCsvExport, ApiOutcome, ApiRequestOptions, ApiRequestPage, ApiRoute, ApiTrendBucket, ApiUsageSummary, ApiUsageTrends, JsonObject } from '@strata-manager/core';
 import { Empty, Panel } from '../components';
 import { Dropdown, Segmented, type DropdownOption } from '../OfficialControls';
-import { apiUsageStrings } from './ApiUsageStrings';
+import { apiUsageText } from './ApiUsageStrings';
 import { apiUsageLayoutText } from './ApiUsageLayoutStrings';
 import { OutcomeDonut, UsageChart, UsageSparkline, bucketMetric, type ChartColor, type ChartSeries, type UsageChartProps } from './ApiUsageCharts';
 import { ApiUsageLive } from './ApiUsageLive';
@@ -44,7 +44,7 @@ function Tabs<T extends string>({ value, options, onChange, label, idPrefix }: {
 }
 
 export function ApiUsagePage({ language, profileId, profileName, desktop, onQuery, onOpenDiagnostics, live }: ApiUsagePageProps) {
-  const text = apiUsageStrings[(language === 'zh-CN' ? 'zh-CN' : 'en')];
+  const text = apiUsageText(language);
   const layout = apiUsageLayoutText(language);
   const [period, setPeriod] = useState<Period>('today');
   const [refresh, setRefresh] = useState(0);
@@ -227,7 +227,7 @@ export function ApiUsagePage({ language, profileId, profileName, desktop, onQuer
             {notesView === 'coverage' && coverage && <div className="api-usage-coverage">
               <div className={`api-usage-coverage-state ${unsupported || incomplete ? 'warning' : ''}`}>{unsupported || incomplete ? <AlertTriangle size={16}/> : collecting ? <CheckCircle2 size={16}/> : <Activity size={16}/>}<strong>{coverageLabel}</strong></div>
               <div className="api-usage-coverage-facts"><div><span>{text.since}</span><strong>{date(coverage.dataAvailableFromMs)}</strong></div><div><span>{text.retention}</span><strong>{number(coverage.historyRetentionDays)} {text.days}</strong></div><div><span>{text.gaps}</span><strong>{number(coverage.gaps.length)}</strong></div></div>
-              {observerMode && <p className="api-usage-footnote" data-observer-mode={observerMode}>{OBSERVER_MODE_LABELS[observerMode]}</p>}
+              {observerMode && <p className="api-usage-footnote" data-observer-mode={observerMode}>{observerModeLabel(observerMode, language)}</p>}
               {!coverage.journalPresent && <p className="api-usage-footnote">{text.noDataHint}</p>}
               {!!coverage.gaps.length && <div className="api-usage-gaps" role="status">{coverage.gaps.map(gap => <div key={`${gap.firstSeq}-${gap.lastSeq}-${gap.reason}`}><span>{date(gap.observedAtMs)} · {gapReason(gap.reason)}</span><strong>{text.gapEvents}: {number(gap.lastSeq - gap.firstSeq + 1)}</strong></div>)}</div>}
               <div className="api-usage-scope"><span>{text.scope}</span>{coverage.collectionScope.map(path => <code key={path}>{path}</code>)}</div>
@@ -277,7 +277,7 @@ function MetadataFilter({ label, allLabel, unknownLabel, unknown, labels, value,
 
 /** Freeze the collection boundary and time range independently of live polling. */
 function RequestHistory({ language, profileId, period, onQuery }: { language: AppLanguage; profileId?: string; period: Period; onQuery: ApiAnalyticsClient }) {
-  const text = apiUsageStrings[(language === 'zh-CN' ? 'zh-CN' : 'en')];
+  const text = apiUsageText(language);
   const layout = apiUsageLayoutText(language);
   const [draft, setDraft] = useState<RequestFilters>(initialFilters);
   const [applied, setApplied] = useState<RequestFilters>(initialFilters);

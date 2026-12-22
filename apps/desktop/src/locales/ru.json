@@ -780,5 +780,11 @@
   "appUpdateSourceFallback": "Резервный источник",
   "appUpdateSourceSelected": "Выбранный источник",
   "appUpdateSourceSummary": "Источник обновления: {{reason}} · {{name}}",
-  "appUpdateFallbackOrder": "Порядок резервных источников при ошибке: {{chain}}"
+  "appUpdateFallbackOrder": "Порядок резервных источников при ошибке: {{chain}}",
+  "chatDefaults": "Настройки чата по умолчанию",
+  "engineTrialRolledBack": "пробный запуск нового движка не удался, восстановлена предыдущая версия",
+  "monitorRefresh": "Обновление монитора",
+  "monitorSettings": "Монитор рабочего стола",
+  "updateBackgroundHint": "Это окно можно закрыть. Обновление продолжится в фоновом режиме; нажмите на номер версии в строке заголовка, чтобы проверить ход выполнения.",
+  "updateContinueInBackground": "Продолжить в фоне"
 }

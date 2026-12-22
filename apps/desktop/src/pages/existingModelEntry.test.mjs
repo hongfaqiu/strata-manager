@@ -66,18 +66,20 @@ test('upstream #5052: a renamed copy says it is installed apart, in Chinese and 
 });
 
 test('not recognized: the empty state points to the model folder (Documents\\Strata\\Models), not setup.py', () => {
-  const manager = read('./ServiceManagerPage.tsx');
-  const zh = manager.match(/noServicesDataHelp: '([^']*)'/g);
-  assert.equal(zh.length, 2);
-  for (const line of zh) assert.doesNotMatch(line, /setup\.py/);
-  assert.match(zh[0], /已下载的模型不用删/);
-  assert.match(zh[0], /使用已有模型/);
-  assert.match(zh[0], /文档\\\\Strata\\\\Models/);
-  assert.match(zh[1], /do not need to be deleted/);
-  assert.match(zh[1], /Use an existing model/);
-  assert.match(zh[1], /Documents\\\\Strata\\\\Models/);
-  assert.match(manager, /noServicesHelp: '[^']*已下载的模型不用删[^']*'/);
-  assert.match(manager, /noServicesHelp: '[^']*do not need to be deleted[^']*'/);
+  const strings = read('./ServiceManagerStrings.ts');
+  const dataBlock = /smNoServicesDataHelp: \[([\s\S]*?)\],/.exec(strings)?.[1] ?? '';
+  const dataLines = [...dataBlock.matchAll(/'([^']*)'/g)].map(m => m[1]);
+  assert.equal(dataLines.length, 11);
+  for (const line of dataLines) assert.doesNotMatch(line, /setup\.py/);
+  assert.match(dataLines[0], /已下载的模型不用删/);
+  assert.match(dataLines[0], /使用已有模型/);
+  assert.match(dataLines[0], /文档\\\\Strata\\\\Models/);
+  assert.match(dataLines[1], /do not need to be deleted/);
+  assert.match(dataLines[1], /Use an existing model/);
+  assert.match(dataLines[1], /Documents\\\\Strata\\\\Models/);
+  const helpBlock = /smNoServicesHelp: \[([\s\S]*?)\],/.exec(strings)?.[1] ?? '';
+  assert.match(helpBlock, /已下载的模型不用删/);
+  assert.match(helpBlock, /do not need to be deleted/);
   const i18n = read('../i18n.ts');
   assert.match(i18n, /localSetupNothingFoundHint: '[^']*已下载的模型不用删[^']*'/);
   assert.match(i18n, /localSetupNothingFoundHint: '[^']*do not need to be deleted[^']*'/);
