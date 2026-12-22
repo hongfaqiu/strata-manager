@@ -1961,7 +1961,8 @@ pub(super) fn profiles_for_root(
     registered: Vec<ServiceProfile>,
     root: &Path,
 ) -> Vec<ServiceProfile> {
-    profiles_for_root_in(registered, root, None)
+    let components = crate::component_engine::components_dir();
+    profiles_for_root_in(registered, root, components.as_deref())
 }
 
 pub(super) fn profiles_for_root_in(
@@ -5237,8 +5238,9 @@ mod tests {
                 ],
             )
             .unwrap();
+        let canonical_components = dunce::canonicalize(&components).unwrap();
         crate::component_engine::with_components_dir(&components, || {
-            assert!(profiles(&state, &components).unwrap().is_empty());
+            assert!(profiles(&state, &canonical_components).unwrap().is_empty());
         });
     }
 }
