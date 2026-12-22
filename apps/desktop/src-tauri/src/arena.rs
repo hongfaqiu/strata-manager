@@ -2096,35 +2096,4 @@ mod tests {
             assert!(!is_transient_read_error(err), "should not retry: {err}");
         }
     }
-
-    #[test]
-    #[ignore = "explicit live read-only check against arena.cosfoc.com on this machine"]
-    fn live_arena_get_groups_and_official() {
-        tauri::async_runtime::block_on(async {
-            let groups = arena_get("groups".into(), None)
-                .await
-                .expect("arena_get(groups) should succeed");
-            let g_count = groups["groups"].as_array().map_or(0, Vec::len);
-            println!("live groups ok: count={g_count}");
-            assert!(g_count > 0, "groups should be non-empty: {groups}");
-
-            match arena_get("official".into(), None).await {
-                Ok(official) => {
-                    let o_count = official["groups"].as_array().map_or(0, Vec::len);
-                    println!("live official ok: count={o_count}");
-                    assert!(
-                        o_count > 0,
-                        "official groups should be non-empty: {official}"
-                    );
-                }
-                Err(err) => {
-                    println!("live official upstream error: {err}");
-                    assert!(
-                        err.starts_with("arena_http_5"),
-                        "expected upstream 5xx when /v1/official fails, got: {err}"
-                    );
-                }
-            }
-        });
-    }
 }
