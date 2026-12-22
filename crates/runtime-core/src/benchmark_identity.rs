@@ -75,9 +75,10 @@ fn basename(value: &str) -> Option<&str> {
 /// Export a narrowly allowed recipe, never paths, shell operands, environment variables, request text or credentials.
 fn resource_configuration(args: &[String]) -> Option<Value> {
     for names in [
-        &["--max-context"][..],
+        &["--max-context", "--max-ctx", "--ctx"][..],
         &["--native", "--model", "-m"],
         &["--pack"],
+        &["--ple-gguf"],
         &["--kv"],
         &["--gpu"],
         &["--batch", "--slots"],
@@ -99,7 +100,7 @@ fn resource_configuration(args: &[String]) -> Option<Value> {
             return None;
         }
     }
-    let context = option(args, &["--max-context"])?;
+    let context = option(args, &["--max-context", "--max-ctx", "--ctx"])?;
     context
         .parse::<u64>()
         .ok()
@@ -115,6 +116,9 @@ fn resource_configuration(args: &[String]) -> Option<Value> {
     }
     if let Some(pack) = option(args, &["--pack"]) {
         safe.extend(["--pack".into(), basename(&pack)?.to_owned()]);
+    }
+    if let Some(ple) = option(args, &["--ple-gguf"]) {
+        safe.extend(["--ple-gguf".into(), basename(&ple)?.to_owned()]);
     }
     if let Some(kv) = option(args, &["--kv"]) {
         if !kv
@@ -363,9 +367,19 @@ pub fn capture(state: &RuntimeState, profile: &ServiceProfile) -> Result<Value, 
         .unwrap_or_default();
     storage::redact(&mut config);
     let resident = crate::chat_runtime::evidence(state, &profile.id)?;
-    let resource_configuration = startup
+    let mut resource_configuration = startup
         .as_ref()
         .and_then(|startup| resource_configuration(&startup.args));
+    if let Some(Value::Object(ref mut rc)) = resource_configuration {
+        if let Some(name) = config["model_name"].as_str().filter(|name| {
+            (1..=96).contains(&name.len())
+                && name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+        }) {
+            rc.insert("model_name".into(), json!(name));
+        }
+    }
     let effective_hash = startup.as_ref().map(|startup| digest(&json!(startup.args)));
     let effective_base_hash = startup
         .as_ref()
@@ -426,6 +440,31 @@ mod resource_tests {
         assert_eq!(result["parallel"], 2);
         assert_eq!(result["gpu"], json!([0]));
         assert!(text.contains("Qwen3.8-IQ3_S.gguf"));
+    }
+    #[test]
+    fn recipe_export_recognises_qwen4_max_ctx_and_ple_basename_without_paths() {
+        let args = [
+            "strata",
+            "--native",
+            "D:\\AI\\Models\\Huihui-Qwen4-35B-A3B-UD-IQ4_XS\\prep\\trunk40.gguf",
+            "--pack",
+            "D:\\AI\\Models\\Huihui-Qwen4-35B-A3B-UD-IQ4_XS\\prep\\pack-trunk40",
+            "--ple-gguf",
+            "D:\\AI\\Models\\Huihui-Qwen4-35B-A3B-UD-IQ4_XS\\Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+            "--max-ctx",
+            "409600",
+            "--kv",
+            "int8",
+        ]
+        .map(str::to_owned);
+        let result = resource_configuration(&args).unwrap();
+        let text = result.to_string();
+        assert!(!text.contains("Huihui-Qwen4-35B-A3B-UD-IQ4_XS\\\\"));
+        assert!(!text.contains("D:\\\\"));
+        assert!(text.contains("\"--max-context\",\"409600\""));
+        assert!(text.contains("trunk40.gguf"));
+        assert!(text.contains("pack-trunk40"));
+        assert!(text.contains("Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf"));
     }
     #[test]
     fn engine_slot_count_comes_from_the_effective_engine_args() {

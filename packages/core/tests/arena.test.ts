@@ -148,10 +148,16 @@ describe('arena helpers', () => {
     expect(arenaModelOf('Qwen3.6-35B-A3B-UD-Q4_K_XL.gguf')).toEqual({ family: 'qwen36', quant: 'UD-Q4_K_XL' });
     expect(arenaModelOf('Qwen3.8-Flash-Next-UD-Q5_K_XL-00001-of-00006.gguf')).toEqual({ family: 'unsloth', quant: 'UD-Q5_K_XL' });
     expect(arenaModelOf('Qwen3.8-Flash-Next-Q8_0-00001-of-00006.gguf')).toEqual({ family: 'unsloth', quant: 'Q8_0' });
+    expect(arenaModelOf('huihui-qwen4-35b-a3b-iq4xs')).toEqual({ family: 'qwen4', quant: 'IQ4_XS' });
+    expect(arenaModelOf('trunk40.gguf pack-trunk40 Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf huihui-qwen4-35b-a3b-iq4xs')).toEqual({ family: 'qwen4', quant: 'UD-IQ4_XS' });
+    expect(arenaModelOf('Qwen4-35B-A3B-GSQ-RCO-IQ3_S-00001-of-00002.gguf')).toEqual({ family: 'qwen4', quant: 'GSQ-RCO-IQ3_S' });
+    expect(arenaModelOf('qwen4-35b-a3b-compact')).toEqual({ family: 'qwen4', quant: 'COMPACT' });
     expect(arenaModelOf('my-model.gguf')).toBeNull();
     expect(arenaModelOf('a-IQ3_S b-IQ2_XS')).toBeNull();
     expect(arenaLaunchParams({ args: ['--max-context', '65536', '--native', 'qwen3.8-flash-next-q2_0.gguf', '--kv', 'q4_0', '--pool-workers', '24', '--pcie-frac', '0.25'], parallel: 2, gpu: [0, 1], vision: true }))
       .toEqual({ family: 'qwen', quant: 'Q2_0', ctx: 65536, kv: 'q4_0', gpuCount: 2, parallel: 2, poolWorkers: 24, expertCache: 'auto', pcieFrac: 0.25, vision: true, experts: null });
+    expect(arenaLaunchParams({ args: ['--max-ctx', '409600', '--native', 'trunk40.gguf', '--pack', 'pack-trunk40', '--ple-gguf', 'Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf', '--kv', 'int8'], model_name: 'huihui-qwen4-35b-a3b-iq4xs' }))
+      .toEqual({ family: 'qwen4', quant: 'UD-IQ4_XS', ctx: 409600, kv: 'int8', gpuCount: 1, parallel: 1, poolWorkers: null, expertCache: 'auto', pcieFrac: null, vision: false, experts: null });
     expect(arenaLaunchParams({ args: ['--native', 'swift-IQ3_S.gguf'] })).toBeNull();
   });
   it('builds a recommend query', () => {

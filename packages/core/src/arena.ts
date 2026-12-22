@@ -94,10 +94,49 @@ export function arenaGpuVendor(name: string): ArenaGpu['vendor'] {
 }
 // Optional -v31 for Unsloth Dynamic v3.1 catalog name UD-IQ4_XS-v31 (Hub files stay UD-IQ4_XS).
 const QUANT = /(?:^|[^A-Za-z0-9])((?:UD-)?(?:IQ[1-4]_(?:XXS|XS|S|M|NL)|Q[2-8]_(?:K_(?:XL|S|M|L)|K|0|1)|BF16|F16)(?:-v31)?)(?=$|[^A-Za-z0-9])/gi;
+const QWEN4_EVIDENCE = /qwen4(?:[-_ ]?35b(?:[-_ ]?a3b)?)?|qwen4exp_q4_lite/i;
+const QWEN4_GSQ_QUANT = /(?:^|[^A-Za-z0-9])(GSQ-RCO-(?:IQ2_S|IQ3_XXS|IQ3_S))(?=$|[^A-Za-z0-9])/gi;
+const QWEN4_COMPACT_QUANT = /(?:^|[^A-Za-z0-9])((?:ud-)?(?:iq[234](?:xxs|xs|s)|q[4568]kxl))(?=$|[^A-Za-z0-9])/gi;
+const QWEN4_STRATA_QUANT = /(?:^|[^A-Za-z0-9])(compact|balanced|ultra)(?=$|[^A-Za-z0-9])/gi;
+function canonicalCompactQwen4Quant(raw: string): string {
+  const upper = raw.toUpperCase();
+  const prefix = upper.startsWith('UD-') ? 'UD-' : '';
+  const body = prefix ? upper.slice(3) : upper;
+  const map: Record<string, string> = {
+    IQ2S: 'IQ2_S',
+    IQ3XXS: 'IQ3_XXS',
+    IQ3S: 'IQ3_S',
+    IQ4XS: 'IQ4_XS',
+    Q4KXL: 'Q4_K_XL',
+    Q5KXL: 'Q5_K_XL',
+    Q6KXL: 'Q6_K_XL',
+    Q8KXL: 'Q8_K_XL',
+  };
+  return prefix + (map[body] ?? body);
+}
+function qwen4QuantOf(evidence: string): string | null {
+  const raw = new Set<string>();
+  for (const m of evidence.matchAll(QWEN4_GSQ_QUANT)) raw.add(m[1]!.toUpperCase());
+  for (const m of evidence.matchAll(QUANT)) raw.add(m[1]!.toUpperCase());
+  for (const m of evidence.matchAll(QWEN4_COMPACT_QUANT)) raw.add(canonicalCompactQwen4Quant(m[1]!));
+  for (const m of evidence.matchAll(QWEN4_STRATA_QUANT)) raw.add(m[1]!.toUpperCase());
+  if (!raw.size) return null;
+  const list = [...raw];
+  // Prefer a prefixed form (UD-IQ4_XS, GSQ-RCO-IQ3_S) over a bare suffix (IQ4_XS, IQ3_S) in the same string.
+  const filtered = list.filter(candidate => !list.some(other => other !== candidate && (other === `UD-${candidate}` || other === `GSQ-RCO-${candidate}`)));
+  if (filtered.length !== 1) return null;
+  const quant = filtered[0]!;
+  return /^[A-Z0-9_-]{1,16}$/.test(quant) ? quant : null;
+}
 /** Model family + quantization from file names only (basenames supplied by the identity), never from paths. */
 export function arenaModelOf(evidence: string): { family: string; quant: string } | null {
+  if (isOrcaRouterEvidence(evidence)) return null;
+  if (QWEN4_EVIDENCE.test(evidence)) {
+    const quant = qwen4QuantOf(evidence);
+    return quant ? { family: 'qwen4', quant } : null;
+  }
   const quants = [...new Set([...evidence.matchAll(QUANT)].map(m => m[1]!.toUpperCase()))];
-  if (quants.length !== 1 || isOrcaRouterEvidence(evidence)) return null;
+  if (quants.length !== 1) return null;
   const quant = quants[0]!;
   // Qwen3.6 Unsloth MTP files also use UD-* names; prefer architecture evidence over quant prefix.
   const family = /qwen3\.?6|qwen36/i.test(evidence) ? 'qwen36' : quant.startsWith('UD-') || (quant === 'Q8_0' && /flash-next/i.test(evidence)) || /unsloth/i.test(evidence) ? 'unsloth' : /swift/i.test(evidence) ? 'swift' : /coder/i.test(evidence) ? 'coder' : /qwen/i.test(evidence) ? 'qwen' : null;
@@ -125,8 +164,8 @@ export function arenaLaunchParams(config: JsonObject | undefined, modelOf: (evid
   if (!config || !Array.isArray(config.args) || !config.args.every(a => typeof a === 'string')) return null;
   const args = config.args as string[];
   const read = (flag: string) => { const i = args.indexOf(flag); return i >= 0 ? args[i + 1] : undefined; };
-  const model = modelOf([read('--native'), read('--pack')].filter(Boolean).join(' '));
-  const ctx = Number(read('--max-context'));
+  const model = modelOf([read('--native'), read('--pack'), read('--ple-gguf'), typeof config.model_name === 'string' ? config.model_name : undefined].filter(Boolean).join(' '));
+  const ctx = Number(read('--max-context') ?? read('--max-ctx') ?? read('--ctx'));
   if (!model || !Number.isSafeInteger(ctx) || ctx < 512) return null;
   const token = (v: string | undefined) => v && /^[A-Za-z0-9_.-]{1,24}$/.test(v) ? v : null;
   const gpu = Array.isArray(config.gpu) ? config.gpu.length : 1;

@@ -234,6 +234,7 @@ export function ArenaPage({ language, active }: { language: AppLanguage; active:
         {status.queued > 0 && <><dt>{t('arenaQueued')}</dt><dd>{status.queued} <button type="button" className="arena-link" disabled={busy === 'flush'} onClick={() => void flush()}>{t('arenaRetryNow')}</button></dd></>}
         <dt>{t('arenaConsentVersion')}</dt><dd>{status.consentVersion}</dd>
       </dl> : status.uploadAvailable ? <div className="arena-join"><p className="arena-muted">{t('arenaNotJoined')}</p><button type="button" className="st-btn st-btn--primary" onClick={() => void reopen()}>{t('arenaJoin')}</button></div> : <p className="arena-muted">{t('arenaReadOnly')}</p>}
+      {status.consented && !status.uploadAvailable && <p className="arena-muted">{t('arenaReadOnly')}</p>}
       {status.consented && !status.banned && <p className="arena-muted arena-verify">{t('arenaVerifiedHint')}</p>}
     </div>}
     {desktop && status && (status.log.length > 0 || status.consented) && <div className="arena-side-sec">
@@ -259,7 +260,7 @@ export function ArenaPage({ language, active }: { language: AppLanguage; active:
   // ---- offline / empty ----
   if (offline || (!groups && loading)) return <div className="arena-page">{toolbar}<div className="arena">
     <section className="panel arena-main">{failure ? <Empty title={t(failure.kind === 'network' ? 'arenaOfflineTitle' : 'arenaErrorTitle')} hint={t(failure.kind === 'network' ? 'arenaOfflineHint' : 'arenaErrorHint')}>
-      {failure.kind === 'app' && <p className="arena-muted arena-error-code"><code>{t('arenaErrorCode', { code: failure.code, interpolation: { escapeValue: false } })}</code></p>}
+      {failure.code && <p className="arena-muted arena-error-code"><code>{t('arenaErrorCode', { code: failure.code, interpolation: { escapeValue: false } })}</code></p>}
       {/* An app-side failure would repeat with the same filters and sort, so retrying starts from the defaults. */}
       <button type="button" className="st-btn st-btn--secondary" disabled={loading} onClick={() => { if (failure.kind === 'app') { setFacets({}); setSort('decode8k'); } setFailure(undefined); void loadGroups(); }}><RefreshCw size={14}/>{t('retry')}</button>
     </Empty> : <div className="arena-loading"><LoaderCircle className="spin" size={18}/></div>}</section>

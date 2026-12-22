@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { ArrowUpRight, LoaderCircle } from 'lucide-react';
+import { ArrowUpRight, LoaderCircle, RefreshCw } from 'lucide-react';
 import * as core from '@strata-manager/core';
 import type { AppLanguage, ArenaOfficialBoard as Board, ArenaOfficialReferenceRow, ArenaOfficialRow, ArenaOfficialSort, ArenaParams, ArenaPayload } from '@strata-manager/core';
 import { Empty } from '../components';
@@ -24,7 +24,7 @@ export function ArenaOfficialBoard({ language, active, mine, onUnavailable, onLo
   const { t } = useTranslation();
   const number = (value: number | null | undefined, digits = 1) => value == null || !Number.isFinite(value) ? '—' : value.toLocaleString(language, { maximumFractionDigits: digits, minimumFractionDigits: digits > 0 && value < 100 ? digits : 0 });
   const [group, setGroup] = useState(''), [sort, setSort] = useState<ArenaOfficialSort>('chatDecode'), [scope, setScope] = useState<Scope>('all');
-  const [board, setBoard] = useState<Board>(), [error, setError] = useState(false);
+  const [board, setBoard] = useState<Board>(), [failure, setFailure] = useState<{ kind: 'network' | 'app'; code: string }>(), [retryTick, setRetryTick] = useState(0);
   const myGpu = mine?.hw.gpus[0];
   const myGroup = mine ? `${mine.model.family}:${mine.model.quant}` : '';
   useEffect(() => {
@@ -35,14 +35,15 @@ export function ArenaOfficialBoard({ language, active, mine, onUnavailable, onLo
     let current = true;
     void core.arenaGet<Board>('official', query).then(next => {
       if (!current) return;
-      setBoard(next); setError(false); onLoaded(next);
+      setBoard(next); setFailure(undefined); onLoaded(next);
       if (!group && next.group) setGroup(next.group);
     }).catch(err => {
       if (!current) return;
-      if (core.arenaFailure(err).kind === 'app') onUnavailable(); else setError(true);
+      const next = core.arenaFailure(err);
+      if (next.kind === 'app') onUnavailable(); else setFailure(next);
     });
     return () => { current = false; };
-  }, [active, group, myGroup, sort, scope, myGpu, onUnavailable, onLoaded]);
+  }, [active, group, myGroup, sort, scope, myGpu, retryTick, onUnavailable, onLoaded]);
 
   const metric = core.arenaOfficialSortMetric(sort) ?? 'chatDecodeTps';
   const digits = metric.startsWith('p') ? 0 : 1;
@@ -62,7 +63,10 @@ export function ArenaOfficialBoard({ language, active, mine, onUnavailable, onLo
   const scopeOptions = [...(myGpu ? [{ value: 'gpu', label: gpuLabel(myGpu.name) }, { value: 'vram', label: t('arenaVramTier', { gb: myGpu.vramGB }) }] : []), { value: 'all', label: t('arenaAllHardware') }];
   const sorts = core.ARENA_OFFICIAL_SORTS.map(value => ({ value, label: t(`arenaOffSort_${value}`) }));
 
-  if (error) return <Empty title={t('arenaOfflineTitle')} hint={t('arenaOfflineHint')}/>;
+  if (failure) return <Empty title={t('arenaOfflineTitle')} hint={t('arenaOfflineHint')}>
+    {failure.code && <p className="arena-muted arena-error-code"><code>{t('arenaErrorCode', { code: failure.code, interpolation: { escapeValue: false } })}</code></p>}
+    <button type="button" className="st-btn st-btn--secondary" onClick={() => { setFailure(undefined); setRetryTick(n => n + 1); }}><RefreshCw size={14}/>{t('retry')}</button>
+  </Empty>;
   if (!board) return <div className="arena-loading"><LoaderCircle className="spin" size={18}/></div>;
   return <>
     <header className="arena-head">

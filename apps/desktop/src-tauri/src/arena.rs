@@ -986,14 +986,18 @@ fn arena_request(path: &str, query: Option<Map<String, Value>>) -> Result<ArenaR
     }
     Ok((route, pairs))
 }
-/// Error strings: `network: …` (could not reach the server), `arena_http_<status>`, `arena_response_too_large`,
-/// `arena_response_invalid: …` (reached the server but the body is not JSON) and the `arena_request` codes.
-#[tauri::command]
-pub async fn arena_get(path: String, query: Option<Map<String, Value>>) -> Result<Value, String> {
-    let (route, pairs) = arena_request(&path, query)?;
+fn is_transient_read_error(err: &str) -> bool {
+    err.starts_with("network: ")
+        || err
+            .strip_prefix("arena_http_")
+            .and_then(|s| s.parse::<u16>().ok())
+            .is_some_and(retryable)
+}
+
+async fn arena_get_once(route: &str, pairs: &[(String, String)]) -> Result<Value, String> {
     let response = client()
         .get(format!("{}{route}", endpoint()))
-        .query(&pairs)
+        .query(pairs)
         .send()
         .await
         .map_err(|e| format!("network: {}", e.without_url()))?;
@@ -1009,6 +1013,20 @@ pub async fn arena_get(path: String, query: Option<Map<String, Value>>) -> Resul
         return Err(format!("arena_http_{}", status.as_u16()));
     }
     serde_json::from_slice(&bytes).map_err(|e| format!("arena_response_invalid: {e}"))
+}
+
+/// Error strings: `network: …` (could not reach the server), `arena_http_<status>`, `arena_response_too_large`,
+/// `arena_response_invalid: …` (reached the server but the body is not JSON) and the `arena_request` codes.
+#[tauri::command]
+pub async fn arena_get(path: String, query: Option<Map<String, Value>>) -> Result<Value, String> {
+    let (route, pairs) = arena_request(&path, query)?;
+    match arena_get_once(route, &pairs).await {
+        Err(err) if is_transient_read_error(&err) => {
+            tokio::time::sleep(Duration::from_millis(400)).await;
+            arena_get_once(route, &pairs).await
+        }
+        result => result,
+    }
 }
 
 // ---------- registration and queue ----------
@@ -2053,6 +2071,60 @@ mod tests {
                 assert_eq!(status.as_u16(), 404, "registration deleted");
             }
             let _ = std::fs::remove_dir_all(path.parent().unwrap().parent().unwrap());
+        });
+    }
+
+    #[test]
+    fn arena_get_retries_only_transient_read_errors() {
+        for err in [
+            "network: timed out",
+            "arena_http_408",
+            "arena_http_429",
+            "arena_http_500",
+            "arena_http_503",
+        ] {
+            assert!(is_transient_read_error(err), "should retry: {err}");
+        }
+        for err in [
+            "arena_path_invalid",
+            "arena_query_invalid: foo",
+            "arena_http_400",
+            "arena_http_404",
+            "arena_response_too_large",
+            "arena_response_invalid: eof",
+        ] {
+            assert!(!is_transient_read_error(err), "should not retry: {err}");
+        }
+    }
+
+    #[test]
+    #[ignore = "explicit live read-only check against arena.cosfoc.com on this machine"]
+    fn live_arena_get_groups_and_official() {
+        tauri::async_runtime::block_on(async {
+            let groups = arena_get("groups".into(), None)
+                .await
+                .expect("arena_get(groups) should succeed");
+            let g_count = groups["groups"].as_array().map_or(0, Vec::len);
+            println!("live groups ok: count={g_count}");
+            assert!(g_count > 0, "groups should be non-empty: {groups}");
+
+            match arena_get("official".into(), None).await {
+                Ok(official) => {
+                    let o_count = official["groups"].as_array().map_or(0, Vec::len);
+                    println!("live official ok: count={o_count}");
+                    assert!(
+                        o_count > 0,
+                        "official groups should be non-empty: {official}"
+                    );
+                }
+                Err(err) => {
+                    println!("live official upstream error: {err}");
+                    assert!(
+                        err.starts_with("arena_http_5"),
+                        "expected upstream 5xx when /v1/official fails, got: {err}"
+                    );
+                }
+            }
         });
     }
 }
