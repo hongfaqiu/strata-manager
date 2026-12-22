@@ -249,16 +249,103 @@ pub async fn resolve_release_download_asset_for(
     let components = crate::component_engine::components_dir();
     let root = dunce::canonicalize(install_dir).unwrap_or_else(|_| PathBuf::from(install_dir));
     let associated = super::profiles(state, &root).unwrap_or_default();
-    // Linux packages match by the detected GPU when the installed engine has no known type.
-    let unknown = requested.is_none()
-        && super::engine_package::this_release_install_platform().is_none_or(|platform| {
-            super::variant_for_profiles_in(&root, &associated, components.as_deref(), platform)
-                .is_none()
-        });
-    if unknown && super::engine_package::this_release_install_platform() != Some("linux-x86_64") {
-        return Err("无法识别当前 CUDA/HIP 引擎，请手动选择更新包 / The installed CUDA/HIP engine is not recognised; choose the update package".into());
+    if unknown_without_linux_override(&root, &associated, components.as_deref(), requested) {
+        return Err(UNRECOGNISED_ENGINE_ERROR.into());
     }
     let cached = crate::store_get(state, super::super::UPDATE_INFO_KEY.into())?;
+    resolve_release_download_asset_resolved(
+        root,
+        associated,
+        components,
+        cached,
+        requested,
+        target_version,
+    )
+    .await
+}
+
+/// Resolve an official update asset without opening a `RuntimeState` database.
+/// Callers pass the registered profiles and cached update metadata read from IPC.
+pub async fn resolve_release_download_asset_with_inputs(
+    registered: Vec<crate::types::ServiceProfile>,
+    cached_update_info: serde_json::Value,
+    install_dir: &str,
+    requested: Option<&str>,
+    target_version: Option<&str>,
+) -> Result<RuntimeReleaseAsset, String> {
+    resolve_release_download_asset_with_inputs_in(
+        registered,
+        cached_update_info,
+        crate::component_engine::components_dir(),
+        install_dir,
+        requested,
+        target_version,
+    )
+    .await
+}
+
+#[doc(hidden)]
+pub async fn resolve_release_download_asset_with_inputs_in(
+    registered: Vec<crate::types::ServiceProfile>,
+    cached_update_info: serde_json::Value,
+    components: Option<PathBuf>,
+    install_dir: &str,
+    requested: Option<&str>,
+    target_version: Option<&str>,
+) -> Result<RuntimeReleaseAsset, String> {
+    if !Path::new(install_dir).is_absolute() {
+        return Err("运行环境目录必须是绝对路径".into());
+    }
+    let root = dunce::canonicalize(install_dir).unwrap_or_else(|_| PathBuf::from(install_dir));
+    let associated = super::profiles_for_root_in(registered, &root, components.as_deref());
+    resolve_release_download_asset_resolved(
+        root,
+        associated,
+        components,
+        cached_update_info,
+        requested,
+        target_version,
+    )
+    .await
+}
+
+const UNRECOGNISED_ENGINE_ERROR: &str = "无法识别当前 CUDA/HIP 引擎，请手动选择更新包 / The installed CUDA/HIP engine is not recognised; choose the update package";
+
+fn is_unknown_engine_variant(
+    root: &Path,
+    associated: &[crate::types::ServiceProfile],
+    components: Option<&Path>,
+    requested: Option<&str>,
+) -> bool {
+    requested.is_none()
+        && super::engine_package::this_release_install_platform().is_none_or(|platform| {
+            super::variant_for_profiles_in(root, associated, components, platform).is_none()
+        })
+}
+
+fn unknown_without_linux_override(
+    root: &Path,
+    associated: &[crate::types::ServiceProfile],
+    components: Option<&Path>,
+    requested: Option<&str>,
+) -> bool {
+    is_unknown_engine_variant(root, associated, components, requested)
+        && super::engine_package::this_release_install_platform() != Some("linux-x86_64")
+}
+
+async fn resolve_release_download_asset_resolved(
+    root: PathBuf,
+    associated: Vec<crate::types::ServiceProfile>,
+    components: Option<PathBuf>,
+    cached: serde_json::Value,
+    requested: Option<&str>,
+    target_version: Option<&str>,
+) -> Result<RuntimeReleaseAsset, String> {
+    // Linux packages match by the detected GPU when the installed engine has no known type.
+    let unknown = is_unknown_engine_variant(&root, &associated, components.as_deref(), requested);
+    if unknown && super::engine_package::this_release_install_platform() != Some("linux-x86_64") {
+        return Err(UNRECOGNISED_ENGINE_ERROR.into());
+    }
     let info = tokio::time::timeout(CHECK_TIMEOUT, async {
         match target_version {
             Some(version) => super::super::release_versions::release_info(version).await,
@@ -268,7 +355,7 @@ pub async fn resolve_release_download_asset_for(
     .await
     .map_err(|_| "匹配更新包超过 20 秒，请检查网络后重试".to_owned())??;
     if unknown && super::release_platform(&info) != Some("linux-x86_64") {
-        return Err("无法识别当前 CUDA/HIP 引擎，请手动选择更新包 / The installed CUDA/HIP engine is not recognised; choose the update package".into());
+        return Err(UNRECOGNISED_ENGINE_ERROR.into());
     }
     let requested = requested.map(str::to_owned);
     let chosen = {

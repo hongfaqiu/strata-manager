@@ -30,10 +30,11 @@ mod runtime_switch;
 pub mod shape_engine;
 pub use release_versions::{RuntimeReleaseVersion, RuntimeReleaseVersions};
 pub use release_zip::{
-    resolve_release_download_asset, resolve_release_download_asset_for, start_install_release,
-    start_install_release_with_archives, start_release, start_release_request,
-    start_release_request_with_download, test_release_download, RuntimeZipDownloadCheckResult,
-    RuntimeZipDownloadOptions,
+    resolve_release_download_asset, resolve_release_download_asset_for,
+    resolve_release_download_asset_with_inputs, resolve_release_download_asset_with_inputs_in,
+    start_install_release, start_install_release_with_archives, start_release,
+    start_release_request, start_release_request_with_download, test_release_download,
+    RuntimeZipDownloadCheckResult, RuntimeZipDownloadOptions,
 };
 const SERVER_SHA256: &str = "017efa1f4e76d72396738555d13eb1f9898d1c1c12730cf046d9b267b29987e5";
 const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS runtime_upgrades(task_id TEXT PRIMARY KEY,profile_id TEXT NOT NULL,journal TEXT NOT NULL,updated_at INTEGER NOT NULL);";

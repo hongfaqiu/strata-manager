@@ -37,8 +37,9 @@ mod source_archive_tests;
 #[cfg(test)]
 mod source_layout_tests;
 pub use download_check::{
-    resolve_release_download_asset, resolve_release_download_asset_for, test_release_download,
-    RuntimeZipDownloadCheckResult,
+    resolve_release_download_asset, resolve_release_download_asset_for,
+    resolve_release_download_asset_with_inputs, resolve_release_download_asset_with_inputs_in,
+    test_release_download, RuntimeZipDownloadCheckResult,
 };
 pub use download_source::RuntimeZipDownloadOptions;
 
@@ -1953,8 +1954,22 @@ fn verify_observer_source(server: &Path) -> Result<bool, String> {
     Ok(reviewed_observer_hashes().contains(&hash))
 }
 pub(super) fn profiles(state: &RuntimeState, root: &Path) -> Result<Vec<ServiceProfile>, String> {
-    Ok(state
-        .registered_profiles()?
+    Ok(profiles_for_root(state.registered_profiles()?, root))
+}
+
+pub(super) fn profiles_for_root(
+    registered: Vec<ServiceProfile>,
+    root: &Path,
+) -> Vec<ServiceProfile> {
+    profiles_for_root_in(registered, root, None)
+}
+
+pub(super) fn profiles_for_root_in(
+    registered: Vec<ServiceProfile>,
+    root: &Path,
+    components: Option<&Path>,
+) -> Vec<ServiceProfile> {
+    registered
         .into_iter()
         .filter(|p| {
             if dunce::canonicalize(&p.install_dir).is_ok_and(|dir| dir == root) {
@@ -1973,14 +1988,14 @@ pub(super) fn profiles(state: &RuntimeState, root: &Path) -> Result<Vec<ServiceP
                 return false;
             };
             let exe = super::resolve(&cwd, exe);
-            if crate::component_engine::is_installed_component_exe(&exe, None) {
+            if crate::component_engine::is_installed_component_exe_in(&exe, components, None) {
                 return false;
             }
             exe.parent()
                 .and_then(|dir| dunce::canonicalize(dir).ok())
                 .is_some_and(|dir| dir.starts_with(root))
         })
-        .collect())
+        .collect()
 }
 
 /// Several saved configurations can point at the same API endpoint. A listening

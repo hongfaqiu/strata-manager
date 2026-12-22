@@ -1286,20 +1286,7 @@ async fn resolve_runtime_zip_asset(
     asset_name: Option<String>,
     target_version: Option<String>,
 ) -> Result<Value, String> {
-    match strata_local_ipc::call(
-        &state.ipc.data_dir,
-        "resolve_runtime_zip_asset_v1",
-        json!({"installDir":install_dir, "assetName":asset_name, "targetVersion": target_version}),
-    )
-    .await
-    {
-        Ok(result) => Ok(result),
-        Err(error) if error.code == "unknown_method" => {
-            Err("当前后台不支持自动匹配更新包，请更新管理器后台或手动选择包".into())
-        }
-        Err(error) if error.code == "runtime_operation" => Err(error.message),
-        Err(error) => Err(error.to_string()),
-    }
+    runtime_updates::resolve_asset(&state.ipc, install_dir, asset_name, target_version).await
 }
 
 #[tauri::command]

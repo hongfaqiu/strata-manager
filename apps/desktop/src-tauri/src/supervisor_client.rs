@@ -169,7 +169,7 @@ impl SupervisorClient {
             .map_err(|e| RpcError::new("supervisor_state", e.to_string()))? = Some(reason);
         Ok(true)
     }
-    fn matches_package(&self, status: &Value) -> Result<bool, RpcError> {
+    pub(crate) fn matches_package(&self, status: &Value) -> Result<bool, RpcError> {
         self.staged_executable()?;
         let (_, hash) = self
             .staged
@@ -179,6 +179,21 @@ impl SupervisorClient {
             status.get("executableHash").and_then(Value::as_str) == Some(hash)
                 && status.get("version").and_then(Value::as_str) == Some(env!("CARGO_PKG_VERSION")),
         )
+    }
+    pub(crate) async fn ensure_current_background(&self) -> Result<(), RpcError> {
+        self.next_upgrade.store(0, Ordering::Release);
+        self.ensure_connected().await?;
+        let status = self.connected().await?;
+        if self.matches_package(&status)? {
+            return Ok(());
+        }
+        let reason = self
+            .update_pending
+            .lock()
+            .ok()
+            .and_then(|pending| pending.clone())
+            .unwrap_or_else(|| "后台服务仍为旧版本；请完全退出并重新打开应用后重试".into());
+        Err(RpcError::new("supervisor_upgrade_deferred", reason))
     }
     async fn start_and_wait(&self, executable: &Path) -> Result<Value, RpcError> {
         self.start_and_wait_mode(executable, false).await

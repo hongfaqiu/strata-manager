@@ -417,18 +417,30 @@ async fn start_with_download_probe(
     if !observe(probe, &runtime, &owned).await? {
         return Err("此 Strata 仍有无法确认归属的外部服务；本次更新不会自动停止它".into());
     }
+    let hello = raw(ipc, "hello", json!({})).await?;
+    let mut supervisor_matches = ipc.matches_package(&hello).unwrap_or(true);
+    if !supervisor_matches && active == 0 {
+        ipc.ensure_current_background().await.map_err(|error| {
+            format!(
+                "后台服务仍为旧版本且未能自动升级，未执行更新；请完全退出并重新打开应用后重试：{error}"
+            )
+        })?;
+        supervisor_matches = true;
+    }
     let request_id = uuid::Uuid::new_v4().to_string();
     let params = json!({"installDir": runtime, "assetName": asset_name, "requestId": request_id, "stopCurrentService": stop_current_service, "localArchivePath": download.local_archive_path, "downloadUrl": download.download_url, "targetVersion": download.target_version, "source": download.source, "sourceOnly": download.source_only});
-    match strata_local_ipc::call(&ipc.data_dir, backend_method(&download), params).await {
-        Ok(task) => return Ok(task),
-        Err(error) if error.code == "unknown_method" && download.source_only => {
-            return Err("后台服务版本较旧，不支持「只更新代码」；请完全退出并重新打开应用后再试。运行环境未改动 / The background service is older and cannot update the code only; quit and reopen the app. Nothing was changed".into());
+    if supervisor_matches {
+        match strata_local_ipc::call(&ipc.data_dir, backend_method(&download), params).await {
+            Ok(task) => return Ok(task),
+            Err(error) if error.code == "unknown_method" && download.source_only => {
+                return Err("后台服务版本较旧，不支持「只更新代码」；请完全退出并重新打开应用后再试。运行环境未改动 / The background service is older and cannot update the code only; quit and reopen the app. Nothing was changed".into());
+            }
+            Err(error) if error.code == "unknown_method" && download.target_version.is_some() => {
+                return Err("后台服务版本较旧，不支持安装指定版本；请完全退出并重新打开应用后再试。运行环境未改动 / The background service is older and cannot install a chosen version; quit and reopen the app. Nothing was changed".into());
+            }
+            Err(error) if error.code == "unknown_method" => {}
+            Err(error) => return Err(error.to_string()),
         }
-        Err(error) if error.code == "unknown_method" && download.target_version.is_some() => {
-            return Err("后台服务版本较旧，不支持安装指定版本；请完全退出并重新打开应用后再试。运行环境未改动 / The background service is older and cannot install a chosen version; quit and reopen the app. Nothing was changed".into());
-        }
-        Err(error) if error.code == "unknown_method" => {}
-        Err(error) => return Err(error.to_string()),
     }
     let mut restarts = Vec::new();
     for profile in owned {
@@ -516,9 +528,11 @@ async fn submit_legacy(
         raw(ipc, "stop_service", json!({"profileId": profile.id})).await?;
     }
     wait_stopped(ipc, &runtime, probe).await?;
-    ipc.ensure_connected()
-        .await
-        .map_err(|error| error.to_string())?;
+    ipc.ensure_current_background().await.map_err(|error| {
+        format!(
+            "后台升级尚未完成，ZIP 更新未执行；正在恢复原服务，请完全退出并重新打开应用后重试：{error}"
+        )
+    })?;
     wait_stopped(ipc, &runtime, probe).await?;
     // Persist submission intent before the mutation. Reopening reconciles this
     // same requestId instead of ever creating a second update task.
@@ -895,6 +909,8 @@ mod tests {
         lost_registry: bool,
         lose_registry_on_stop: bool,
         restore_fails: bool,
+        stale: bool,
+        keep_stale_on_stop: bool,
     }
 
     async fn fixture(
@@ -943,6 +959,8 @@ mod tests {
             lost_registry: false,
             lose_registry_on_stop: false,
             restore_fails: false,
+            stale: false,
+            keep_stale_on_stop: false,
         }));
         let stop = CancellationToken::new();
         let token = stop.clone();
@@ -955,7 +973,11 @@ mod tests {
                     let mut state = state.lock().unwrap();
                     state.calls.push((request.method.clone(), request.params.clone()));
                     match request.method.as_str() {
-                        "hello" => Ok(json!({"pid": 123, "version": env!("CARGO_PKG_VERSION"), "executableHash": state.package_hash, "activeServices": u64::from(state.running)})),
+                        "hello" => Ok(if state.stale {
+                            json!({"pid": 123, "version": "0.2.66", "executableHash": "stale-hash", "activeServices": u64::from(state.running)})
+                        } else {
+                            json!({"pid": 123, "version": env!("CARGO_PKG_VERSION"), "executableHash": state.package_hash, "activeServices": u64::from(state.running)})
+                        }),
                         "store_get" => Ok(state.store.get(request.params["key"].as_str().unwrap()).cloned().unwrap_or(Value::Null)),
                         "store_set" => { state.store.insert(request.params["key"].as_str().unwrap().into(), request.params["value"].clone()); Ok(Value::Null) },
                         "local_installations" => Ok(if state.lost_registry { json!([]) } else { json!([state.profile]) }),
@@ -963,6 +985,9 @@ mod tests {
                         "restore_local_registry" => { assert!(!state.running); let restored: ServiceProfile = serde_json::from_value(request.params["profiles"][0].clone()).unwrap(); assert_eq!(restored.id, state.profile.id); assert_eq!(restored.config_path, state.profile.config_path); state.lost_registry = false; for key in ["activeLocalInstallation", "activeProfile", "localServiceDesired"] { state.store.insert(key.into(), request.params[key].clone()); } Ok(Value::Null) },
                         "service_status" => Ok(json!({"running": state.running, "owned": state.running, "pid": 456})),
                         "strata_request" => { assert_eq!(request.params["method"], "GET"); assert_eq!(request.params["path"], "/health"); Ok(json!({"service": "strata", "status": "ok", "loaded": state.loaded})) },
+                        "update_runtime_zip" | "update_runtime_zip_download_v1" if state.stale => {
+                            panic!("update_runtime_zip* must not be submitted to a stale supervisor")
+                        }
                         "update_runtime_zip" | "update_runtime_zip_download_v1" if state.legacy => Err(RpcError::new("unknown_method", "isolated legacy method")),
                         "update_runtime_zip" | "update_runtime_zip_download_v1" => {
                             assert!(!state.running, "ZIP submission must follow the approved service stop");
@@ -974,7 +999,7 @@ mod tests {
                             if state.ambiguous { state.ambiguous = false; return Err(RpcError::new("request_timeout", "accepted but reply interrupted")); }
                             Ok(json!(task))
                         },
-                        "stop_service" => { assert_eq!(request.params["profileId"], state.profile.id); state.running = false; state.loaded = false; state.legacy = false; state.lost_registry = state.lose_registry_on_stop; Ok(Value::Null) },
+                        "stop_service" => { assert_eq!(request.params["profileId"], state.profile.id); state.running = false; state.loaded = false; state.legacy = false; if !state.keep_stale_on_stop { state.stale = false; } state.lost_registry = state.lose_registry_on_stop; Ok(Value::Null) },
                         "ensure_local_service" => { assert!(state.tasks.iter().all(|task| task.state != "running")); if state.restore_fails { return Err(RpcError::new("runtime_operation", "isolated temporary restore failure")); } state.running = true; state.loaded = true; Ok(json!({"state": "ready"})) },
                         "start_service" => { state.running = true; state.loaded = false; Ok(Value::Null) },
                         "list_tasks" => Ok(json!(state.tasks)),
@@ -1722,6 +1747,90 @@ mod tests {
         );
         assert_eq!(get(&client, KEY).await.unwrap(), intent);
         println!("Unconfirmed ZIP update refused; supervisor {}, service PID {}, loaded={} unchanged; saved update intent unchanged", after["pid"], after_status["pid"], before_health["loaded"]);
+    }
+
+    #[tokio::test]
+    async fn stale_supervisor_stops_service_upgrades_before_submitting_update_and_restores() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("runtime");
+        let (client, state, stop, server) = fixture(temp.path(), &runtime, false).await;
+        {
+            let mut state = state.lock().unwrap();
+            state.legacy = false;
+            state.stale = true;
+        }
+        let task = start_with_probe(
+            &client,
+            runtime.to_string_lossy().into(),
+            None,
+            true,
+            safe_probe,
+        )
+        .await
+        .unwrap();
+        assert_eq!(task["state"], "running");
+        {
+            let mut state = state.lock().unwrap();
+            assert!(!state.stale);
+            assert_eq!(count(&state, "stop_service"), 1);
+            assert_eq!(count(&state, "update_runtime_zip"), 1);
+            let stop_pos = state
+                .calls
+                .iter()
+                .position(|(name, _)| name == "stop_service")
+                .unwrap();
+            let submit_pos = state
+                .calls
+                .iter()
+                .position(|(name, _)| name == "update_runtime_zip")
+                .unwrap();
+            assert!(stop_pos < submit_pos);
+            state.tasks[0].state = "completed".into();
+        }
+        tick_with_probe(&client, safe_probe).await.unwrap();
+        assert_eq!(list_tasks(&client).await.unwrap()[0]["state"], "completed");
+        assert!(state.lock().unwrap().running && state.lock().unwrap().loaded);
+        stop.cancel();
+        server.await.unwrap().unwrap();
+    }
+
+    #[tokio::test]
+    async fn stale_supervisor_that_cannot_upgrade_never_submits_and_restores_service() {
+        let temp = tempfile::tempdir().unwrap();
+        let runtime = temp.path().join("runtime");
+        let (client, state, stop, server) = fixture(temp.path(), &runtime, false).await;
+        {
+            let mut state = state.lock().unwrap();
+            state.legacy = false;
+            state.stale = true;
+            state.keep_stale_on_stop = true;
+        }
+        let task = start_with_probe(
+            &client,
+            runtime.to_string_lossy().into(),
+            None,
+            true,
+            safe_probe,
+        )
+        .await
+        .unwrap();
+        assert_eq!(task["state"], "failed");
+        assert!(
+            task["message"]
+                .as_str()
+                .unwrap()
+                .contains("后台升级尚未完成"),
+            "{}",
+            task["message"]
+        );
+        {
+            let state = state.lock().unwrap();
+            assert_eq!(count(&state, "stop_service"), 1);
+            assert_eq!(count(&state, "update_runtime_zip"), 0);
+            assert!(state.running && state.loaded);
+        }
+        stop.cancel();
+        server.await.unwrap().unwrap();
     }
 }
 
