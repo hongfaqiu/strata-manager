@@ -78,9 +78,10 @@ const familyDescription = (family: string, zh: boolean) => ({
   deepseek41: zh ? '284B 混合专家 · 文本' : '284B MoE · Text',
   qwen4: zh ? '35B MoE · Qwen4 系列' : '35B MoE · Qwen4',
   ling32: zh ? '104B MoE（7.4B 激活）' : '104B MoE (7.4B active)',
+  nemochonk: zh ? '95B MoE（7B 激活）' : '95B MoE (7B active)',
 }[family] ?? (zh ? '官方模型' : 'Official model'));
 
-const RELEASE_GATED_VISIBLE_FAMILIES = new Set(['qwen4', 'ling32']);
+const RELEASE_GATED_VISIBLE_FAMILIES = new Set(['qwen4', 'ling32', 'nemochonk']);
 
 /** Official families this platform runs, with only the sizes it offers (a Mac: docs/MAC.md sizes; NVFP4: an NVIDIA card). */
 const platformCatalog = (platform: core.RuntimePackagePlatform, gpus?: string[]) => core.filterCatalogForPlatform(core.MODEL_CATALOG, platform)
@@ -248,7 +249,7 @@ export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallback
   const runtimeRelease = runtimeEntry?.releaseVersion ?? detectedEntry?.releaseVersion;
   // A family whose installer ships with a newer Strata release (DeepSeek-V4.1-Flash: 0.2.5) is hidden for an older or unknown release.
   // A quant whose installer is newer still (DeepSeek's Unsloth UD-IQ1_S / UD-IQ1_M: 0.2.9) is hidden the same way.
-  // Release-gated families (Qwen4-35B-A3B, Ling-3.2-Air) stay visible on older releases so their cards show the update prompt and disable install.
+  // Release-gated families (Qwen4-35B-A3B, Ling-3.2-Air, NemoChonk-Nano-95B-A7B) stay visible on older releases so their cards show the update prompt and disable install.
   const catalog = platformCatalog(packagePlatform, gpus).filter(model => !runtime || core.isExperimentalCatalogFamily(model.family) || RELEASE_GATED_VISIBLE_FAMILIES.has(model.family) || core.catalogReleaseGate(model.family, runtimeRelease)?.ok !== false).map(model => core.catalogQuantsForRelease(model, runtimeRelease, !!runtime));
   const blockedCatalog = core.MODEL_CATALOG.filter(model => core.officialFamilyBlock(model.family, packagePlatform, gpus));
   const communityModels = community.models.filter(model => `${model.name} ${model.repo} ${model.family}`.toLocaleLowerCase().includes(searchTerm));
@@ -406,6 +407,7 @@ export function ModelDownloadPage({ machineMemoryGB, language, desktop, fallback
         {(info?.experimental || info?.nvidiaOnly || info?.backends?.length || info?.visionUntested || info?.minEngine || shapeEngineGate) && <p className="model-download-variant-warning" data-testid="model-download-variant-warning">{[info?.experimental && text('实验版本', 'Experimental'), info?.nvidiaOnly && text('仅支持 NVIDIA', 'NVIDIA only'), info?.backends?.length && quantBackendOnlyLabel(info.backends, zh), info?.visionUntested && text('图像能力未验证', 'Vision unverified'), shapeEngineGate ? (shapeEngineGate.ok ? text(`需要 shape 引擎 ${shapeEngineGate.label} ${shapeEngineGate.minEngine}+（已安装：${shapeEngineGate.currentVersion}）`, `Needs shape engine ${shapeEngineGate.label} ${shapeEngineGate.minEngine}+ (installed: ${shapeEngineGate.currentVersion})`) : !runtime ? text(`需要 shape 引擎 ${shapeEngineGate.label} ${shapeEngineGate.minEngine}+`, `Needs shape engine ${shapeEngineGate.label} ${shapeEngineGate.minEngine}+`) : shapeEngineGate.reason === 'too-old' ? text(`需要 shape 引擎 ${shapeEngineGate.label} ${shapeEngineGate.minEngine}+（已安装：${shapeEngineGate.currentVersion}）`, `Needs shape engine ${shapeEngineGate.label} ${shapeEngineGate.minEngine}+ (installed: ${shapeEngineGate.currentVersion})`) : text(`需要 shape 引擎 ${shapeEngineGate.label} ${shapeEngineGate.minEngine}+（未安装）`, `Needs shape engine ${shapeEngineGate.label} ${shapeEngineGate.minEngine}+ (not installed)`)) : info?.minEngine && text(`需要引擎 ${info.minEngine}+`, `Needs engine ${info.minEngine}+`)].filter(Boolean).join(' · ')}</p>}
         {entry.family === 'qwen4' && <Qwen4Panel language={language} quant={quant} desktop={desktop}/>}
         {entry.family === 'ling32' && <Ling32Panel language={language} quant={quant}/>}
+        {entry.family === 'nemochonk' && <NemochonkPanel language={language} quant={quant}/>}
         {entry.family === 'nvfp4' && <Nvfp4Panel language={language} quant={quant} images={images} disk={disk.data}/>}
         {deepseek && <Deepseek41Panel language={language} quant={quant} memoryGB={machineMemoryGB} gpus={gpus} disk={disk.data} recommended={recommendedQuant}/>}
         {entry.fixedContext && !core.catalogContextLocked(entry, runtimeRelease) ? <Deepseek41ContextPreset language={language} quant={quant} context={context} disabled={submitting} onChange={value => setSelection({ context: value })}/> : entry.fixedContext ? <div className="model-download-preset is-locked" data-testid="fixed-context-preset"><Settings2 size={17}/><strong>{text('启动预设', 'Startup preset')}</strong><span>{core.formatContextTokens(entry.fixedContext, language)} {text('上下文（固定）· 图像关闭', 'context (fixed) · Images off')}</span><small>{text('此模型的安装器只支持 8K 文本，速度档与加载方式在“运行配置”中调整。', 'This installer supports 8K text only; set the speed and load mode in the run configuration.')}</small></div> : <details className="model-download-preset" key={entry.id}><summary><Settings2 size={17}/><strong>{text('启动预设', 'Startup preset')}</strong><span>{contextValid ? core.formatContextTokens(context, language) : '—'} {text('上下文', 'context')}{contextValid && core.isExtendedContext(context) ? text(' · 实验性', ' · experimental') : ''} · {images ? text('图像开启', 'Images on') : text('图像关闭', 'Images off')}</span><ChevronRight size={16}/></summary><div className="model-download-preset-body"><div className="model-download-context-presets" role="group" aria-label={text('常用上下文', 'Common contexts')}>{DOWNLOAD_CONTEXT_PRESETS.map(value => <button key={value} type="button" className={context === value ? 'is-selected' : undefined} aria-pressed={context === value} disabled={submitting} onClick={() => setSelection({ context: value })}>{core.formatContextTokens(value, language)}{core.isExtendedContext(value) && <small>{text('实验性', 'exp.')}</small>}</button>)}</div><label><span>{text('上下文长度', 'Context length')}</span><NumberField aria-label={text('上下文长度', 'Context length')} min={512} max={1048576} step={512} value={context} disabled={submitting} onChange={event => setSelection({ context: Number(event.target.value) })}/></label><label className="model-download-image-toggle"><span>{text('启用图像支持', 'Enable image support')}</span><Toggle ariaLabel={text('启用图像支持', 'Enable image support')} checked={images} disabled={!imagesAllowed || submitting} onCheckedChange={images => setSelection({ images })}/></label>{!hasVisionReader && entry.images && <p className="model-download-note" data-testid="model-download-no-vision">{core.engineVisionTextOnly(language)}</p>}{!contextValid && <p role="alert" className="model-download-error">{text('上下文需为 512–1,048,576 的整数。', 'Context must be an integer between 512 and 1,048,576.')}</p>}<p>{text('较长上下文和图像支持可能增加资源占用。', 'Longer context and image support may increase resource use.')}</p></div></details>}
@@ -443,6 +445,16 @@ function Ling32Panel({ language, quant }: { language: AppLanguage; quant: string
   return <section className="model-download-info-panel model-download-info-note" data-testid="ling32-panel" aria-label={text('Ling-3.2-Air 运行说明', 'Ling-3.2-Air runtime details')}>
     {info?.qualityNote && <p>{text(info.qualityNote.zh, info.qualityNote.en)}</p>}
     <p>{text('安装拼接时峰值需约 133 GB 空闲磁盘 · 需要 Strata 0.2.25+。', 'Peak disk space during download and join is about 133 GB free · Requires Strata 0.2.25+.')}</p>
+  </section>;
+}
+
+/** NemoChonk-Nano-95B-A7B runtime note and release floor. */
+function NemochonkPanel({ language, quant }: { language: AppLanguage; quant: string }) {
+  const zh = language === 'zh-CN', text = (cn: string, en: string) => zh ? cn : en;
+  const info = core.MODEL_CATALOG.find(model => model.family === 'nemochonk')?.quantInfo[quant];
+  return <section className="model-download-info-panel model-download-info-note" data-testid="nemochonk-panel" aria-label={text('NemoChonk-Nano-95B-A7B 运行说明', 'NemoChonk-Nano-95B-A7B runtime details')}>
+    {info?.qualityNote && <p>{text(info.qualityNote.zh, info.qualityNote.en)}</p>}
+    <p>{text('需要 Strata 0.2.35+。', 'Requires Strata 0.2.35+.')}</p>
   </section>;
 }
 

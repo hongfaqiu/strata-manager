@@ -37,6 +37,8 @@ export const SETUP_FAMILY_QUANTS: Record<string, readonly string[]> = {
   qwen4: ['Compact', 'Balanced', 'Ultra', 'UD-Q4_K_XL', 'UD-IQ4_XS', 'UD-IQ3_XXS', 'UD-Q5_K_XL', 'UD-Q6_K_XL', 'UD-Q8_K_XL', 'GSQ-RCO-IQ2_S', 'GSQ-RCO-IQ3_XXS', 'GSQ-RCO-IQ3_S'],
   // inclusionAI Ling-3.2-Air (Strata 0.2.25+, upstream --family ling-3.2-air): SQ-96 .strata + MTP.
   ling32: ['SQ-96'],
+  // NemoChonk-Nano-95B-A7B (Strata 0.2.35+, upstream --family nemochonk): Ultra / Compact .strata.
+  nemochonk: ['Ultra', 'Compact'],
 };
 export const setupSupports = (family: string, quant: string) => !!SETUP_FAMILY_QUANTS[family]?.includes(quant);
 

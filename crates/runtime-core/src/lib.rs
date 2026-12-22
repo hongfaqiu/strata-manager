@@ -4030,6 +4030,16 @@ pub(crate) fn ling32_release_refusal(release: Option<&str>) -> Option<String> {
     ))
 }
 
+pub(crate) fn nemochonk_release_refusal(release: Option<&str>) -> Option<String> {
+    if engine_version_at_least(release, &disk::nemochonk::MIN_RELEASE) {
+        return None;
+    }
+    let current = release.unwrap_or("未知 / unknown");
+    Some(format!(
+        "NemoChonk-Nano-95B-A7B 需要 Strata 0.2.35 或更新版本（当前：{current}）；请先更新 Strata / NemoChonk-Nano-95B-A7B needs Strata 0.2.35 or newer (current: {current}); update Strata first"
+    ))
+}
+
 pub(crate) fn engine_version_at_least(version: Option<&str>, need: &[u32]) -> bool {
     let Some(version) = version else {
         return false;
@@ -4194,6 +4204,18 @@ fn run_setup_with_preflight_options(
         if images {
             return Err(
                 "Ling-3.2-Air 暂不支持在 Manager 内启用图像 / Ling-3.2-Air does not support enabling images in Manager yet".into(),
+            );
+        }
+    }
+    if model == disk::nemochonk::FAMILY {
+        let release =
+            discovery::release_version(&root, discovery::runtime_version(&root, None).as_deref());
+        if let Some(refusal) = nemochonk_release_refusal(release.as_deref()) {
+            return Err(refusal);
+        }
+        if images {
+            return Err(
+                "NemoChonk-Nano-95B-A7B 暂不支持在 Manager 内启用图像 / NemoChonk-Nano-95B-A7B does not support enabling images in Manager yet".into(),
             );
         }
     }
@@ -5469,6 +5491,16 @@ ThreadingHTTPServer((a.host,a.port),Handler).serve_forever()
         assert!(older.contains("0.2.24") && older.contains("0.2.25"));
         assert!(ling32_release_refusal(Some("0.2.25")).is_none());
         assert!(ling32_release_refusal(Some("v0.2.27")).is_none());
+    }
+
+    #[test]
+    fn nemochonk_release_version_gate_requires_0_2_35() {
+        let missing = nemochonk_release_refusal(None).unwrap();
+        assert!(missing.contains("0.2.35") && missing.contains("NemoChonk-Nano-95B-A7B"));
+        let older = nemochonk_release_refusal(Some("0.2.34")).unwrap();
+        assert!(older.contains("0.2.34") && older.contains("0.2.35"));
+        assert!(nemochonk_release_refusal(Some("0.2.35")).is_none());
+        assert!(nemochonk_release_refusal(Some("v0.2.36")).is_none());
     }
 
     #[cfg(windows)]

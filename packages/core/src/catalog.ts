@@ -2,9 +2,10 @@
  * Checked against Niko1221/Strata v0.2.11 (docs/MODELS.md, setup.py MODELS / OWN_PATH_FAMILIES).
  * Qwen4-35B-A3B 自 Strata 0.2.26 发布，来源 strata_control/qwen4_family.py + qwen4_fit.py。
  * Ling-3.2-Air 自 Strata 0.2.25 发布，来源 strata_control/ling32_family.py + data/ling32-sources.json。
+ * NemoChonk-Nano-95B-A7B 自 Strata 0.2.35 发布，来源 strata_control/nemochonk_family.py + nemochonk_fit.py + data/nemochonk-sources.json。
  * Runtime versions can differ; qwen36 needs >= 0.1.45; Unsloth v3.1 needs >= 0.1.57; UD-Q5/Q6 need >= 0.1.44; qwen4 needs >= 0.1.74 (strata-q4-lite; GSQ-RCO builds need >= 0.1.76 and Strata 0.2.29). */
 export const UPSTREAM_REVISION = 'c3b3f5035506f3e966f1b4b7b188aeaabae92f1d';
-export type CatalogFamily = 'qwen' | 'swift' | 'coder' | 'unsloth' | 'qwen36' | 'deepseek41' | 'nvfp4' | 'qwen4' | 'ling32';
+export type CatalogFamily = 'qwen' | 'swift' | 'coder' | 'unsloth' | 'qwen36' | 'deepseek41' | 'nvfp4' | 'qwen4' | 'ling32' | 'nemochonk';
 export type CatalogQuantBackend = 'nvidia' | 'amd';
 /** Official catalog families currently marked experimental in Manager (shown on older Strata releases with an update gate and badge). */
 export const EXPERIMENTAL_CATALOG_FAMILIES: readonly CatalogFamily[] = [];
@@ -72,6 +73,7 @@ const source = `https://github.com/Niko1221/Strata/blob/${UPSTREAM_REVISION}/set
 const DEEPSEEK41_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.9/setup.py';
 const QWEN4_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.29/terminal/strata_control/qwen4_family.py';
 const LING32_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.27/terminal/strata_control/ling32_family.py';
+const NEMOCHONK_SOURCE = 'https://github.com/Niko1221/Strata/blob/v0.2.36/terminal/strata_control/nemochonk_family.py';
 const snapshotDate = '2026-11-05';
 export const MODEL_CATALOG: CatalogModel[] = [
   { id: 'qwen', family: 'qwen', name: 'Qwen3.8-Flash-Next', quants: ['Q2_0', 'IQ2_XS', 'IQ3_XXS', 'IQ3_S'], images: true, source, snapshotDate,
@@ -257,6 +259,37 @@ export const MODEL_CATALOG: CatalogModel[] = [
         qualityNote: {
           zh: 'Strata 官方 .strata（86.85 GB + 配套 MTP 0.99 GB，104B 总参数 / 7.4B 激活）；放不进显存/内存的部分会放进 RAM 或从 SSD 读取，速度会慢。来源：strata_control/ling32_family.py。',
           en: 'Official .strata build (86.85 GB + companion MTP 0.99 GB, 104B total / 7.4B active); whatever does not fit in VRAM/memory spills to RAM or streams from SSD, which is slower. Source: strata_control/ling32_family.py.',
+        },
+      },
+    } },
+  // Strata 0.2.35+ NemoChonk-Nano-95B-A7B (upstream --family nemochonk; checked against v0.2.36 strata_control/nemochonk_family.py + nemochonk_fit.py + data/nemochonk-sources.json).
+  // HF repo: strata-engine/NemoChonk-Nano-95B-A7B-Preview-Strata (ref sha d3b310494081437ae27c6617e733d733ce43a098, note only).
+  // Engine: component strata-nemochonk (shape "nemochonk"), installed by upstream setup; no minEngine set here.
+  // Mac: hidden in Manager (macCatalogFamilyAllowed keeps qwen/unsloth only) because Manager's Mac flow pins engine 0.1.47 and does not install shape engines, even though upstream ships a Mac engine for NemoChonk.
+  // Vision & DMTP5: off/excluded in Manager's default download set (images: false; excludes DMTP5 1,075,544,064 B and Vision 1,742,110,720 B).
+  // Required tokenizer files (TOKENIZER_NEEDED): tekken.json (33,528,416) + tokenizer.json (22,176,222) + chat_template.jinja (3,117) + generation_config.json (168) = 55,707,923 B.
+  // downloadGB (GB = 10^9 bytes):
+  //   Ultra:   (50_699_124_736 + 55_707_923) / 1e9 = 50.754832659 -> 50.75
+  //   Compact: (38_153_666_560 + 55_707_923) / 1e9 = 38.209374483 -> 38.21
+  // ramGB: 16 from upstream nemochonk_fit.MIN_RAM_GIB.
+  { id: 'nemochonk', family: 'nemochonk', name: 'NemoChonk-Nano-95B-A7B',
+    quants: ['Ultra', 'Compact'],
+    images: false, source: NEMOCHONK_SOURCE, snapshotDate: '2026-12-21', minRelease: '0.2.35', defaultContext: 131072,
+    quantInfo: {
+      Ultra: {
+        // (50_699_124_736 + 55_707_923) / 1e9 = 50.754832659 -> 50.75; ramGB = 16 from upstream nemochonk_fit.MIN_RAM_GIB
+        downloadGB: 50.75, ramGB: 16,
+        qualityNote: {
+          zh: 'Strata 官方 .strata Ultra 档（50.70 GB + 必需分词器 0.06 GB，95B 总参数 / 7B 激活 MoE）；放不进显存的专家会溢到 RAM 或从 SSD 读取，速度会慢。来源：strata_control/nemochonk_family.py。',
+          en: 'Official .strata Ultra build (50.70 GB + required tokenizer 0.06 GB, 95B total / 7B active MoE); experts that do not fit spill to RAM or stream from SSD and are slower. Source: strata_control/nemochonk_family.py.',
+        },
+      },
+      Compact: {
+        // (38_153_666_560 + 55_707_923) / 1e9 = 38.209374483 -> 38.21; ramGB = 16 from upstream nemochonk_fit.MIN_RAM_GIB
+        downloadGB: 38.21, ramGB: 16,
+        qualityNote: {
+          zh: 'Strata 官方 .strata Compact 档（38.15 GB + 必需分词器 0.06 GB，95B 总参数 / 7B 激活 MoE）；放不进显存的专家会溢到 RAM 或从 SSD 读取，速度会慢。来源：strata_control/nemochonk_family.py。',
+          en: 'Official .strata Compact build (38.15 GB + required tokenizer 0.06 GB, 95B total / 7B active MoE); experts that do not fit spill to RAM or stream from SSD and are slower. Source: strata_control/nemochonk_family.py.',
         },
       },
     } },
