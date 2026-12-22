@@ -7,6 +7,7 @@ import { Activity, ArrowRight, Check, CircleAlert, Download, FileText, Flag, Fol
 import * as core from '@strata-manager/core';
 import type { AppSettings, Attachment, ChatMessage, Conversation, ServiceProfile, TaskStatus, JsonObject, ChatOptions, ToolEvent } from '@strata-manager/core';
 import i18n, { type TextKey } from './i18n';
+import { localizeRuntimeError } from './errorLocalization';
 import { LanguageSetupDialog } from './LanguageSetupDialog';
 import { Badge, Dialog, Empty, Field, Header, OfficialIcon, Panel } from './components';
 import { SamplingDrawer, officialSamplingDefaults, defaultChatPreferences, type ChatPreferences } from './ChatSettings';
@@ -238,7 +239,7 @@ export function App() {
 
   const errorText = (error: unknown): string => {
     const data = object(error), status = data.status ?? data.statusCode;
-    const raw = error instanceof Error ? error.message : String(error);
+    const raw = localizeRuntimeError(error instanceof Error ? error.message : String(error), settings.language);
     const code = data.code;
     if (code === 'DESKTOP_REQUIRED') return t('nativeRequired');
     if (status === 401 || /HTTP 401/.test(raw)) return `${t('authHint')} (${raw})`;
@@ -251,7 +252,7 @@ export function App() {
   const copy = useCallback(async (content: string) => { try { await navigator.clipboard.writeText(content); setToast({ text: t('copied') }); return true; } catch { setToast({ text: t('clipboardUnavailable'), error: true }); return false; } }, [t]);
   const reportStoreError = useCallback((error: unknown) => {
     if (Date.now() - storeErrorTime.current < 5000) return;
-    storeErrorTime.current = Date.now(); setToast({ text: core.normalizeError(error).message, error: true });
+    storeErrorTime.current = Date.now(); setToast({ text: localizeRuntimeError(core.normalizeError(error).message, latestSettings.current.language), error: true });
   }, []);
   const act = async (key: string, fn: () => Promise<unknown>, success?: TextKey) => {
     if (busy) return;
@@ -287,7 +288,7 @@ export function App() {
   useEffect(() => { if (ready) void core.loadStore<string>('lastUsedLocalInstallation', '').then(setLastUsedId); }, [ready]);
   useEffect(() => { if (ready) void core.loadStore<string>(STRATA_RUNTIME_KEY, '').then(dir => setStrataRuntimeDir(current => current ?? (typeof dir === 'string' ? dir : ''))).catch(() => setStrataRuntimeDir(current => current ?? '')); }, [ready]);
   useEffect(() => { if (!ready) return; void core.loadStore<unknown>(ONBOARDING_KEY, null).then(value => setGuideProgress(normalizeProgress(value))).catch(reportStoreError).finally(() => setGuideLoaded(true)); }, [ready]);
-  useEffect(() => { if (!tauriShell || !ready) return; let disposed=false;let unlisten: (() => void) | undefined; void import('@tauri-apps/api/event').then(({listen}) => listen<string>('tray-action-error', event => {if(!disposed)notify(event.payload, true);})).then(fn => {if(disposed)fn();else unlisten=fn;}).catch(error=>{if(!disposed)notify(errorText(error),true);}); return () => {disposed=true;unlisten?.();}; }, [tauriShell, ready]);
+  useEffect(() => { if (!tauriShell || !ready) return; let disposed=false;let unlisten: (() => void) | undefined; void import('@tauri-apps/api/event').then(({listen}) => listen<string>('tray-action-error', event => {if(!disposed)notify(localizeRuntimeError(event.payload, latestSettings.current.language), true);})).then(fn => {if(disposed)fn();else unlisten=fn;}).catch(error=>{if(!disposed)notify(errorText(error),true);}); return () => {disposed=true;unlisten?.();}; }, [tauriShell, ready]);
   useStoredValue(storeWriter, 'profiles', profiles, ready && !desktop, reportStoreError);
   useStoredValue(storeWriter, 'settings', settings, ready && !showLanguageSetup, reportStoreError);
   useStoredValue(storeWriter, 'activeProfile', activeId, ready, reportStoreError);

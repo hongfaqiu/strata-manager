@@ -64,3 +64,11 @@ export const OBSERVER_MODE_LABELS: Readonly<Record<string, string>> = {
   partial: '新版本：部分统计能力已自动降级',
   disabled: '新版本结构不兼容：已改用公开接口监控，API 不受影响',
 };
+export const OBSERVER_MODE_LABELS_EN: Readonly<Record<string, string>> = {
+  reviewed: 'Reviewed version: full statistics',
+  structural: 'New version (not individually reviewed): structure check passed, full statistics',
+  partial: 'New version: some statistics capabilities degraded automatically',
+  disabled: 'Incompatible version structure: switched to public endpoint monitoring; API is unaffected',
+};
+export const observerModeLabel = (mode: string, language: string = 'zh-CN'): string =>
+  (language === 'zh-CN' || language === 'zh-TW' ? OBSERVER_MODE_LABELS : OBSERVER_MODE_LABELS_EN)[mode] ?? mode;

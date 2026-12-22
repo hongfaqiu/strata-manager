@@ -45,7 +45,7 @@ export function FloatingTelemetryWindow() {
   const preferences = normalizeFloatingMonitorPreferences(settings?.floatingMonitor);
   // Fall back to two rows rather than run a single row off a narrow screen.
   const maxWidth = typeof window !== 'undefined' && window.screen?.availWidth ? window.screen.availWidth - 16 : undefined;
-  const dimensions = floatingMonitorDimensions(preferences, settings?.language === 'en' ? 'en' : 'zh-CN', maxWidth);
+  const dimensions = floatingMonitorDimensions(preferences, settings?.language === 'zh-CN' ? 'zh-CN' : 'en', maxWidth);
   const [history, setHistory] = useState<MonitorHistory>({ identity: '', points: [] });
   const language = isAppLanguage(settings?.language) ? settings.language : 'en';
   const theme = ['dark', 'light', 'system'].includes(settings?.theme ?? '') ? settings!.theme : 'system';

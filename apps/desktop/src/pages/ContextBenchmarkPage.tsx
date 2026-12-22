@@ -40,7 +40,7 @@ export function ContextBenchmarkPage({ profile, online, disabled, language, onRu
   profile?: ServiceProfile; online: boolean; disabled: boolean; language: AppLanguage; onRunningChange: (running: boolean) => void;
 }) {
   const zh = language === 'zh-CN', text = (cn: string, en: string) => zh ? cn : en;
-  const { maxContext, loading: contextLoading, error: contextError } = useBenchmarkContext(profile, online);
+  const { maxContext, loading: contextLoading, error: contextError } = useBenchmarkContext(profile, online, language);
   const [options, setOptions] = useState<ContextBenchmarkOptions>(() => ({ ...core.DEFAULT_CONTEXT_BENCHMARK_OPTIONS, tiers: [] }));
   const [history, setHistory] = useState<ContextBenchmarkReport[]>([]), [selected, setSelected] = useState<ContextBenchmarkReport>();
   const [comparisonId, setComparisonId] = useState(''), [comparisonLeftId, setComparisonLeftId] = useState('');
