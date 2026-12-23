@@ -337,7 +337,7 @@ pub(crate) fn strata_engine_dir_name(name: &str) -> bool {
     lower.starts_with("engine") && lower != crate::runtime_upgrade::dsv41_engine::DIR
 }
 
-fn engine_build_json_candidates(root: &Path, exe: Option<&Path>) -> Vec<PathBuf> {
+pub(crate) fn engine_build_json_candidates(root: &Path, exe: Option<&Path>) -> Vec<PathBuf> {
     let mut paths: Vec<PathBuf> = Vec::new();
     let mut push = |path: PathBuf| {
         if !paths
