@@ -416,6 +416,40 @@ pub fn status_from_with_runtime(
     }
 }
 
+const MAX_BUILD_JSON_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_build_json_version(path: &Path) -> Option<String> {
+    let meta = fs::symlink_metadata(path).ok()?;
+    if !meta.is_file() || meta.file_type().is_symlink() || meta.len() > MAX_BUILD_JSON_BYTES {
+        return None;
+    }
+    let bytes = fs::read(path).ok()?;
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(&bytes);
+    let build = serde_json::from_slice::<Value>(bytes).ok()?;
+    build
+        .get("version")?
+        .as_str()
+        .map(str::trim)
+        .filter(|v| engine_package::valid_version(v))
+        .map(str::to_owned)
+}
+
+/// Engine version of a single runtime root, scanning the same `BUILD.json` candidate folders
+/// as [`crate::discovery::runtime_version`] plus `<root>/components/engine/BUILD.json`, and
+/// falling back to the component-folder engine for upstream Control roots.
+fn runtime_engine_version(root: &Path) -> Option<String> {
+    let mut candidates = crate::discovery::engine_build_json_candidates(root, None);
+    candidates.push(root.join("components").join("engine").join("BUILD.json"));
+    candidates
+        .into_iter()
+        .find_map(|path| read_build_json_version(&path))
+        .or_else(|| {
+            component_engine::control_engine(root)
+                .map(|engine| engine.version.trim().to_owned())
+                .filter(|version| engine_package::valid_version(version))
+        })
+}
+
 /// Lowest Strata engine version among the runtimes registered on this computer, read from each
 /// installation's `BUILD.json`. A `min_runtime` gate is applied against this, so with several
 /// runtimes a package only counts as installable when *every* registered runtime can load it.
@@ -423,22 +457,11 @@ fn conservative_runtime_version(state: &RuntimeState) -> Option<String> {
     let profiles = state.registered_profiles().ok()?;
     let mut lowest: Option<String> = None;
     for profile in profiles {
-        let root = Path::new(&profile.install_dir);
-        let Ok(bytes) = fs::read(root.join("components").join("engine").join("BUILD.json")) else {
+        let Some(version) = runtime_engine_version(Path::new(&profile.install_dir)) else {
             // A registered runtime whose engine version is unknown makes `min_runtime` unsafe to
-            // satisfy, so treat it as unknown (conservative) rather than skipping it.
-            continue;
+            // satisfy, so return `None` (conservative) rather than skipping it.
+            return None;
         };
-        let Ok(build) = serde_json::from_slice::<Value>(&bytes) else {
-            continue;
-        };
-        let Some(version) = build["version"]
-            .as_str()
-            .filter(|v| engine_package::valid_version(v))
-        else {
-            continue;
-        };
-        let version = version.to_owned();
         lowest = Some(match lowest {
             Some(current) if version_at_least(&current, &version) => version,
             Some(current) => current,
@@ -1589,6 +1612,141 @@ mod tests {
         assert!(!installed_is_outdated(Some("0.1.85"), "0.1.84"));
         assert!(!installed_is_outdated(Some("not-a-version"), "0.1.84"));
         assert!(!installed_is_outdated(Some("0.1.83"), "not-a-version"));
+    }
+
+    #[test]
+    fn runtime_engine_version_reads_real_engine_build_json_locations() {
+        let temp = tempfile::tempdir().unwrap();
+
+        // Standard managed runtime layout: <root>/engine/BUILD.json.
+        let managed = temp.path().join("managed");
+        fs::create_dir_all(managed.join("engine")).unwrap();
+        fs::write(
+            managed.join("engine/BUILD.json"),
+            br#"{"version":"0.1.84"}"#,
+        )
+        .unwrap();
+        assert_eq!(runtime_engine_version(&managed).as_deref(), Some("0.1.84"));
+
+        // Alternate backend engine folders (e.g. engine_cuda12, engine_hip, engine-sycl).
+        for (dir_name, version) in [
+            ("engine_cuda12", "0.1.82"),
+            ("engine_hip", "0.1.83"),
+            ("engine-sycl", "0.1.85"),
+        ] {
+            let root = temp.path().join(format!("root-{dir_name}"));
+            fs::create_dir_all(root.join(dir_name)).unwrap();
+            fs::write(
+                root.join(dir_name).join("BUILD.json"),
+                format!(r#"{{"version":"{version}"}}"#),
+            )
+            .unwrap();
+            assert_eq!(
+                runtime_engine_version(&root).as_deref(),
+                Some(version),
+                "expected {dir_name}/BUILD.json to yield {version}"
+            );
+        }
+
+        // Legacy/upstream Control layout with components/engine/BUILD.json remains supported.
+        let control_legacy = temp.path().join("control-legacy");
+        fs::create_dir_all(control_legacy.join("components/engine")).unwrap();
+        fs::write(
+            control_legacy.join("components/engine/BUILD.json"),
+            br#"{"version":"0.1.80"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            runtime_engine_version(&control_legacy).as_deref(),
+            Some("0.1.80")
+        );
+
+        // Missing or unparsable BUILD.json yields None.
+        let empty = temp.path().join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        assert_eq!(runtime_engine_version(&empty), None);
+
+        let invalid = temp.path().join("invalid");
+        fs::create_dir_all(invalid.join("engine")).unwrap();
+        fs::write(invalid.join("engine/BUILD.json"), br#"{"version":"local"}"#).unwrap();
+        assert_eq!(runtime_engine_version(&invalid), None);
+
+        // Separate engine-dsv41 folder is not treated as the runtime's own engine.
+        let dsv41_only = temp.path().join("dsv41-only");
+        fs::create_dir_all(dsv41_only.join(crate::runtime_upgrade::dsv41_engine::DIR)).unwrap();
+        fs::write(
+            dsv41_only
+                .join(crate::runtime_upgrade::dsv41_engine::DIR)
+                .join("BUILD.json"),
+            br#"{"version":"0.9.9"}"#,
+        )
+        .unwrap();
+        assert_eq!(runtime_engine_version(&dsv41_only), None);
+    }
+
+    fn register_test_profile(state: &RuntimeState, id: &str, install_dir: &Path) {
+        let profile = crate::types::ServiceProfile {
+            id: id.into(),
+            name: id.into(),
+            base_url: "http://127.0.0.1:8080".into(),
+            install_dir: install_dir.to_string_lossy().into_owned(),
+            python_path: String::new(),
+            config_path: install_dir
+                .join("config.json")
+                .to_string_lossy()
+                .into_owned(),
+            managed: true,
+        };
+        let serialized = serde_json::to_string(&profile).unwrap();
+        state
+            .database
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO local_installations(id,profile,original_profile,imported_at) VALUES(?1,?2,?2,0)",
+                rusqlite::params![profile.id, serialized],
+            )
+            .unwrap();
+    }
+
+    #[test]
+    fn conservative_runtime_version_returns_lowest_known_or_none_if_any_unknown() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = RuntimeState::open(temp.path().join("state")).unwrap();
+
+        // No registered profiles -> None.
+        assert_eq!(conservative_runtime_version(&state), None);
+
+        // Single managed runtime with engine/BUILD.json -> its version.
+        let rt_new = temp.path().join("rt-new");
+        fs::create_dir_all(rt_new.join("engine")).unwrap();
+        fs::write(rt_new.join("engine/BUILD.json"), br#"{"version":"0.1.84"}"#).unwrap();
+        register_test_profile(&state, "rt-new", &rt_new);
+        assert_eq!(
+            conservative_runtime_version(&state).as_deref(),
+            Some("0.1.84")
+        );
+
+        // Second older runtime -> lowest version across all registered profiles.
+        let rt_old = temp.path().join("rt-old");
+        fs::create_dir_all(rt_old.join("engine_cuda12")).unwrap();
+        fs::write(
+            rt_old.join("engine_cuda12/BUILD.json"),
+            br#"{"version":"0.1.81"}"#,
+        )
+        .unwrap();
+        register_test_profile(&state, "rt-old", &rt_old);
+        assert_eq!(
+            conservative_runtime_version(&state).as_deref(),
+            Some("0.1.81")
+        );
+
+        // Adding a runtime with an unreadable/missing BUILD.json forces conservative None
+        // rather than skipping it and letting a newer runtime satisfy min_runtime.
+        let rt_unknown = temp.path().join("rt-unknown");
+        fs::create_dir_all(&rt_unknown).unwrap();
+        register_test_profile(&state, "rt-unknown", &rt_unknown);
+        assert_eq!(conservative_runtime_version(&state), None);
     }
 
     #[test]
