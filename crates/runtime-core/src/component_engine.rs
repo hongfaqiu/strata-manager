@@ -12,7 +12,7 @@
 //! `<components>/shapes/<shape>/engine/<version>-<platform>-<backend>[-<variant>]/engine-component.json`
 //! beside the entrypoint and sibling program files, with optional rollback pin in
 //! `<components>/shapes/<shape>/.updates/state.json` (`engine.pinned`).
-//! Manager only resolves already-installed shape engine packages (currently `strata-q4-lite`)
+//! Manager only resolves already-installed shape engine packages (every shape in `KNOWN_SHAPES`)
 //! read-only and never downloads or installs them; real-model launch is not yet verified on
 //! real hardware（可解析已安装的 shape 引擎组件；真实模型启动尚未在真机验证）.
 
@@ -179,10 +179,31 @@ fn parse_program_name(raw: &str) -> Option<String> {
 enum ComponentTarget {
     Engine,
     Shape {
-        component_id: &'static str,
+        component_id: String,
         shape: &'static str,
         program: Option<String>,
     },
+}
+
+/// Match a component reference name (without the `component:` prefix) against [`KNOWN_SHAPES`]
+/// using [`component_id_for_shape`]. Accepts both bare `<component_id>` and
+/// `<component_id>/<program>` forms (#312).
+fn match_known_shape(name: &str) -> Option<(String, &'static str, Option<&str>)> {
+    for &shape in KNOWN_SHAPES {
+        let Some(component_id) = component_id_for_shape(shape) else {
+            continue;
+        };
+        if name == component_id {
+            return Some((component_id, shape, None));
+        }
+        if let Some(raw_program) = name
+            .strip_prefix(component_id.as_str())
+            .and_then(|rest| rest.strip_prefix('/'))
+        {
+            return Some((component_id, shape, Some(raw_program)));
+        }
+    }
+    None
 }
 
 fn parse_target(reference: &str) -> Result<ComponentTarget, String> {
@@ -192,23 +213,19 @@ fn parse_target(reference: &str) -> Result<ComponentTarget, String> {
     if name.is_empty() || name == COMPONENT_ID {
         return Ok(ComponentTarget::Engine);
     }
-    if name == SHAPE_Q4_LITE_ID {
+    if let Some((component_id, shape, raw_program)) = match_known_shape(name) {
+        let program = match raw_program {
+            None => None,
+            Some(raw) => Some(parse_program_name(raw).ok_or_else(|| {
+                format!(
+                    "运行配置引用的 shape 引擎组件（component:{name}）程序名无效（仅允许包目录内的普通程序名，不得含路径或 ..）"
+                )
+            })?),
+        };
         return Ok(ComponentTarget::Shape {
-            component_id: SHAPE_Q4_LITE_ID,
-            shape: SHAPE_Q4_LITE_NAME,
-            program: None,
-        });
-    }
-    if let Some(raw_program) = name.strip_prefix("strata-q4-lite/") {
-        let program = parse_program_name(raw_program).ok_or_else(|| {
-            format!(
-                "运行配置引用的 shape 引擎组件（component:{name}）程序名无效（仅允许包目录内的普通程序名，不得含路径或 ..）"
-            )
-        })?;
-        return Ok(ComponentTarget::Shape {
-            component_id: SHAPE_Q4_LITE_ID,
-            shape: SHAPE_Q4_LITE_NAME,
-            program: Some(program),
+            component_id,
+            shape,
+            program,
         });
     }
     Err(unsupported_component_reason(name)
@@ -624,7 +641,7 @@ pub fn installed_shape_engine_for_runtime(
     installed_shape_engine_for_runtime_on(root, shape, backend, &host_platform())
 }
 
-/// The engine a `component:strata-engine` (or already-installed `component:strata-q4-lite`)
+/// The engine a `component:strata-engine` (or already-installed shape engine from [`KNOWN_SHAPES`])
 /// reference names on this PC, or why none fits. Like upstream it prefers a rollback pin, else
 /// the newest version; `backend` (the run config's own `backend`, e.g. `hip`) narrows the choice.
 /// GPU detection and the full SHA-256 check stay with upstream's server, which does them when it
@@ -644,7 +661,7 @@ pub fn resolve_in(
         } => {
             return resolve_shape_in(
                 components,
-                component_id,
+                &component_id,
                 shape,
                 program.as_deref(),
                 backend,
@@ -954,11 +971,7 @@ pub fn expand(exe: &str, config: &Value) -> Option<Result<PathBuf, String>> {
 /// engines. Point the user at the upstream Strata app / official terminal tools without claiming
 /// Manager support or that upstream has shipped them.
 pub fn unsupported_component_reason(name: &str) -> Option<String> {
-    if name.is_empty()
-        || name == COMPONENT_ID
-        || name == SHAPE_Q4_LITE_ID
-        || name.starts_with("strata-q4-lite/")
-    {
+    if name.is_empty() || name == COMPONENT_ID || match_known_shape(name).is_some() {
         return None;
     }
     if name.starts_with("strata-q4-") || name == "strata-q4" {
@@ -979,7 +992,8 @@ pub fn missing_reason(why: &str) -> String {
 /// Turn a `resolve` error into the user-facing fatal reason. Shape-engine / unknown-component
 /// messages are already complete; missing-package reasons still go through [`missing_reason`].
 pub fn explain_component_error(why: &str) -> String {
-    if why.contains("strata-q4") || why.contains("未知组件") {
+    if why.contains("shape 引擎组件") || why.contains("strata-q4") || why.contains("未知组件")
+    {
         why.to_owned()
     } else {
         missing_reason(why)
@@ -1863,6 +1877,133 @@ mod tests {
 
         // Invalid shape name returns Err.
         assert!(installed_shape_engine("../bad", None, "windows-x86_64").is_err());
+    }
+
+    #[test]
+    fn known_shape_components_resolve_plain_and_program_and_reject_unknown() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+
+        for (shape, component_id, program, version) in [
+            (
+                "nemochonk",
+                "strata-nemochonk",
+                "strata-nemochonk",
+                "0.1.85",
+            ),
+            ("glimmer", "strata-glimmer", "strata-glimmer", "0.1.86"),
+            ("ling32", "strata-ling32", "strata-ling32", "0.1.73"),
+        ] {
+            let entry_win = "strata.exe";
+            let prog_win = format!("{program}.exe");
+            let manifest_win = json!({
+                "schema_version": 2,
+                "id": component_id,
+                "name": component_id,
+                "shape": shape,
+                "version": version,
+                "platform": "windows-x86_64",
+                "backend": "cuda",
+                "entrypoint": entry_win,
+                "build_id": "x",
+                "files": []
+            });
+            let folder_win = format!("{version}-windows-x86_64-cuda");
+            shape_package(
+                root,
+                shape,
+                &folder_win,
+                manifest_win,
+                &[entry_win, prog_win.as_str()],
+            );
+
+            let manifest_linux = json!({
+                "schema_version": 2,
+                "id": component_id,
+                "name": component_id,
+                "shape": shape,
+                "version": version,
+                "platform": "linux-x86_64",
+                "backend": "cuda",
+                "entrypoint": "strata",
+                "build_id": "x",
+                "files": []
+            });
+            let folder_linux = format!("{version}-linux-x86_64-cuda");
+            shape_package(
+                root,
+                shape,
+                &folder_linux,
+                manifest_linux,
+                &["strata", program],
+            );
+
+            assert!(unsupported_component_reason(component_id).is_none());
+            assert!(unsupported_component_reason(&format!("{component_id}/{program}")).is_none());
+
+            // Bare `<component_id>` resolves to the package entrypoint.
+            let bare_ref = format!("component:{component_id}");
+            let bare = resolve_in(root, &bare_ref, Some("cuda"), "windows-x86_64").unwrap();
+            assert_eq!(bare.version, version);
+            assert_eq!(bare.backend, "cuda");
+            assert_eq!(
+                bare.exe,
+                root.join(format!("shapes/{shape}/engine/{folder_win}/{entry_win}"))
+            );
+
+            // `<component_id>/<program>` resolves to the sibling program (with `.exe` handling).
+            let prog_ref = format!("component:{component_id}/{program}");
+            let sibling = resolve_in(root, &prog_ref, Some("cuda"), "windows-x86_64").unwrap();
+            assert_eq!(sibling.version, version);
+            assert_eq!(
+                sibling.exe,
+                root.join(format!("shapes/{shape}/engine/{folder_win}/{prog_win}"))
+            );
+            let linux_sibling = resolve_in(
+                root,
+                &format!("component:{component_id}/{program}.exe"),
+                Some("cuda"),
+                "linux-x86_64",
+            )
+            .unwrap();
+            assert_eq!(
+                linux_sibling.exe,
+                root.join(format!("shapes/{shape}/engine/{folder_linux}/{program}"))
+            );
+
+            // Invalid sibling program name fails with the standard shape program error.
+            let bad_prog = resolve_in(
+                root,
+                &format!("component:{component_id}/../escape"),
+                None,
+                "windows-x86_64",
+            )
+            .unwrap_err();
+            assert!(
+                bad_prog.contains(component_id) && bad_prog.contains("程序名无效"),
+                "{bad_prog}"
+            );
+            assert_eq!(explain_component_error(&bad_prog), bad_prog);
+
+            // Missing package for another platform stays a shape-engine error (not wrapped in strata-engine).
+            let missing_plat = resolve_in(root, &bare_ref, None, "macos-arm64").unwrap_err();
+            assert!(
+                missing_plat.contains(component_id)
+                    && missing_plat.contains("Manager 不下载 shape 引擎"),
+                "{missing_plat}"
+            );
+            assert_eq!(explain_component_error(&missing_plat), missing_plat);
+        }
+
+        // Unknown shape/component names still fail as unknown components.
+        for unknown in ["component:strata-foo", "component:strata-foo/strata-foo"] {
+            let err = resolve_in(root, unknown, None, "windows-x86_64").unwrap_err();
+            assert!(
+                err.contains("未知组件") && err.contains("strata-foo"),
+                "{err}"
+            );
+            assert_eq!(explain_component_error(&err), err);
+        }
     }
 
     #[test]
