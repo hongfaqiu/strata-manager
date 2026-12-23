@@ -10,8 +10,11 @@ describe('native supervisor errors', () => {
     expect(error.details).toEqual(diagnostic);
   });
 
-  it('preserves unstructured native messages and native HTTP status', () => {
-    expect(normalizeError('runtime_operation: 服务忙碌').message).toBe('runtime_operation: 服务忙碌');
+  it('strips the internal runtime_operation prefix from plain-text errors and preserves native HTTP status', () => {
+    expect(normalizeError('runtime_operation: 服务忙碌').message).toBe('服务忙碌');
+    expect(normalizeError('runtime_operation: 路径不可用: No such file or directory (os error 2) / Path unavailable: No such file or directory (os error 2)').message)
+      .toBe('路径不可用: No such file or directory (os error 2) / Path unavailable: No such file or directory (os error 2)');
+    expect(normalizeError('runtime_operation:').message).toBe('runtime_operation:');
     const error = normalizeError('HTTP 409: {"code":"BUSY","message":"仍有活动请求"}');
     expect(error.code).toBe('BUSY');
     expect(error.status).toBe(409);

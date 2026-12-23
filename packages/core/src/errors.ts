@@ -24,12 +24,14 @@ export function normalizeError(error: unknown, status: number | null = null): St
   let text = typeof error === 'string' ? error : error instanceof Error ? error.message : undefined;
   let transportStatus: number | null = null;
   if (text !== undefined) {
+    // Strip internal supervisor RPC error code prefix so plain-text errors do not leak it to the UI.
+    const supervisor = /^runtime_operation:\s*([\s\S]*)$/.exec(text);
+    if (supervisor?.[1]) { text = supervisor[1]; }
     // Current native commands return "HTTP 409: <JSON>" (streams may include the reason phrase).
     const nativeHTTP = /^HTTP\s+(\d{3})(?:\s+[^:\n]+)?:\s*([\s\S]*)$/.exec(text);
     if (nativeHTTP) { transportStatus = Number(nativeHTTP[1]); text = nativeHTTP[2] ?? ''; }
     parsed = text;
-    const supervisor = /^runtime_operation:\s*(\{[\s\S]*\})$/.exec(text);
-    try { parsed = JSON.parse(supervisor?.[1] ?? text); } catch { /* Native errors may be plain strings. */ }
+    try { parsed = JSON.parse(text); } catch { /* Native errors may be plain strings. */ }
   }
   const outer = asObject(parsed);
   const inner = asObject(outer.error);

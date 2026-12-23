@@ -2173,7 +2173,7 @@ impl RuntimeState {
             &self.logs,
             &profile.id,
             "info",
-            "启动阶段：检查运行环境、配置与已有进程",
+            "启动阶段：检查运行环境、配置与已有进程 / Startup: checking runtime, config, and existing processes",
         );
         let state = self.clone();
         let startup_profile = profile.clone();
@@ -2278,7 +2278,7 @@ impl RuntimeState {
             &self.logs,
             &profile.id,
             "info",
-            "启动阶段：等待本机 API 响应",
+            "启动阶段：等待本机 API 响应 / Startup: waiting for local API response",
         );
         let deadline = std::time::Instant::now() + readiness_timeout;
         loop {
@@ -2356,7 +2356,7 @@ impl RuntimeState {
                         &self.logs,
                         &profile.id,
                         "info",
-                        "启动阶段：本机 API 已就绪，正在加载模型；以下显示引擎实际输出",
+                        "启动阶段：本机 API 已就绪，正在加载模型；以下显示引擎实际输出 / Startup: local API ready, loading model; engine output follows",
                     );
                     // A cold load can outlast the /load request timeout while the engine
                     // is still working; only a real exit or rejection fails the start.
@@ -2448,9 +2448,9 @@ impl RuntimeState {
                     &profile.id,
                     "info",
                     if load_model {
-                        "启动阶段：模型已就绪，可以聊天和使用 API"
+                        "启动阶段：模型已就绪，可以聊天和使用 API / Startup: model ready for chat and API use"
                     } else {
-                        "启动阶段：本机 API 已就绪"
+                        "启动阶段：本机 API 已就绪 / Startup: local API ready"
                     },
                 );
                 return Ok(status);
