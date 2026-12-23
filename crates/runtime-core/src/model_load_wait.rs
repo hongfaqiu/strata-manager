@@ -318,9 +318,9 @@ where
                         answered = Some(true);
                     }
                     Err(error) if is_transport_failure(&error) => {
+                        let elapsed = started.elapsed().as_secs();
                         note(format!(
-                            "启动阶段：加载请求在 {} 秒后未返回，引擎仍在加载；继续等待模型就绪",
-                            started.elapsed().as_secs()
+                            "启动阶段：加载请求在 {elapsed} 秒后未返回，引擎仍在加载；继续等待模型就绪 / Startup: load request did not return after {elapsed}s, engine is still loading; continuing to wait"
                         ));
                         // The raw transport error stays in the log only (#78).
                         note(format!("加载请求原始错误 / raw /load error: {error}"));
@@ -385,9 +385,9 @@ where
         }
         if last_note.elapsed() >= wait.note_every {
             last_note = Instant::now();
+            let elapsed = started.elapsed().as_secs();
             note(format!(
-                "启动阶段：模型仍在加载（已 {} 秒），请稍候",
-                started.elapsed().as_secs()
+                "启动阶段：模型仍在加载（已 {elapsed} 秒），请稍候 / Startup: model is still loading ({elapsed}s elapsed), please wait"
             ));
         }
     }
@@ -470,7 +470,8 @@ mod tests {
         assert_eq!(result, Ok(()));
         assert!(probes.get() >= 4);
         assert!(
-            notes.borrow()[0].contains("引擎仍在加载"),
+            notes.borrow()[0].contains("引擎仍在加载")
+                && notes.borrow()[0].contains("engine is still loading"),
             "{:?}",
             notes.borrow()
         );
@@ -517,7 +518,7 @@ mod tests {
         assert!(notes
             .borrow()
             .iter()
-            .any(|line| line.contains("模型仍在加载")));
+            .any(|line| line.contains("模型仍在加载") && line.contains("model is still loading")));
     }
 
     #[tokio::test]

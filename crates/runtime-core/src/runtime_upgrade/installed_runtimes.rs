@@ -279,13 +279,16 @@ pub fn plan_cleanup(runtimes: &mut [InstalledRuntime], previous: Option<&Path>) 
     for (index, runtime) in runtimes.iter_mut().enumerate() {
         runtime.rollback = Some(index) == rollback;
         runtime.protected_reason = if !runtime.owned {
-            Some("不是 Manager 安装的目录，不会删除".into())
+            Some(
+                "不是 Manager 安装的目录，不会删除 / Not a folder installed by Manager; it will not be deleted"
+                    .into(),
+            )
         } else if runtime.current {
-            Some("当前正在使用".into())
+            Some("当前正在使用 / Currently in use".into())
         } else if runtime.running {
-            Some("服务正在运行".into())
+            Some("服务正在运行 / Service is running".into())
         } else if runtime.switching {
-            Some("正在切换到此版本".into())
+            Some("正在切换到此版本 / Switching to this version".into())
         } else {
             None
         };
@@ -900,8 +903,20 @@ mod tests {
         assert_eq!(picked, ["/m/old"]);
         assert!(list[1].rollback);
         assert_eq!(
+            list[0].protected_reason.as_deref(),
+            Some("当前正在使用 / Currently in use")
+        );
+        assert_eq!(
             list[2].protected_reason.as_deref(),
-            Some("不是 Manager 安装的目录，不会删除")
+            Some("不是 Manager 安装的目录，不会删除 / Not a folder installed by Manager; it will not be deleted")
+        );
+        assert_eq!(
+            list[3].protected_reason.as_deref(),
+            Some("服务正在运行 / Service is running")
+        );
+        assert_eq!(
+            list[5].protected_reason.as_deref(),
+            Some("正在切换到此版本 / Switching to this version")
         );
         assert!(
             list[4].protected_reason.is_none(),

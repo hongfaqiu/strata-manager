@@ -167,7 +167,7 @@ fn read_json(path: &Path) -> Result<Value, String> {
 
 fn canonical_local(path: &Path) -> Result<PathBuf, String> {
     if !path.is_absolute() {
-        return Err("请选择本机磁盘上的绝对路径，不能使用网络共享".into());
+        return Err("请选择本机磁盘上的绝对路径，不能使用网络共享 / Please choose an absolute path on a local disk; network shares are not supported".into());
     }
     #[cfg(windows)]
     fn disk_path(path: &Path) -> bool {
@@ -175,12 +175,15 @@ fn canonical_local(path: &Path) -> Result<PathBuf, String> {
     }
     #[cfg(windows)]
     if !disk_path(path) {
-        return Err("不能导入网络共享或设备路径".into());
+        return Err(
+            "不能导入网络共享或设备路径 / Cannot import network share or device paths".into(),
+        );
     }
-    let path = dunce::canonicalize(path).map_err(|e| format!("路径不可用: {e}"))?;
+    let path = dunce::canonicalize(path)
+        .map_err(|e| format!("路径不可用: {e} / Path unavailable: {e}"))?;
     #[cfg(windows)]
     if !disk_path(&path) {
-        return Err("不能导入网络共享目录".into());
+        return Err("不能导入网络共享目录 / Cannot import network share directories".into());
     }
     Ok(path)
 }
@@ -5542,5 +5545,17 @@ mod tests {
             lan.candidate.detected_base_url.as_deref(),
             Some(format!("http://{local_lan}:18292").as_str())
         );
+    }
+
+    #[test]
+    fn canonical_local_errors_are_bilingual() {
+        let relative = canonical_local(Path::new("relative/path")).unwrap_err();
+        assert!(relative.contains("请选择本机磁盘上的绝对路径"));
+        assert!(relative.contains("Please choose an absolute path on a local disk"));
+
+        let temp = tempfile::tempdir().unwrap();
+        let missing = canonical_local(&temp.path().join("does-not-exist")).unwrap_err();
+        assert!(missing.contains("路径不可用:"));
+        assert!(missing.contains("Path unavailable:"));
     }
 }
