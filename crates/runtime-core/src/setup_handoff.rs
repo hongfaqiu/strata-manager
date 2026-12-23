@@ -592,9 +592,11 @@ fn asset_check(value: &Value, root: &Path) -> Result<(), String> {
         .get("tokenizer")
         .and_then(Value::as_str)
         .ok_or("配置没有tokenizer")?;
-    for name in ["vocab.json", "merges.txt", "token_type.json"] {
-        if !resolve(tokenizer).join(name).is_file() {
-            return Err(format!("tokenizer缺少{name}"));
+    if crate::discovery::requires_bpe_tokenizer_files(value) {
+        for name in ["vocab.json", "merges.txt", "token_type.json"] {
+            if !resolve(tokenizer).join(name).is_file() {
+                return Err(format!("tokenizer缺少{name}"));
+            }
         }
     }
     // A Qwen4 q4-lite config carries its picture reader as `--vision <path>` in `args` instead of a
@@ -1923,6 +1925,63 @@ sys.exit(spec.get('exit',0))
             expected_model_name(&meta).as_deref(),
             Some("glimmer-int4-q4_k")
         );
+
+        // End-to-end asset_check passes for component:strata-nemochonk and component:strata-glimmer
+        // with non-BPE tokenizer folders when their shape engine packages are installed (#312).
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().join("strata");
+        let components = temp.path().join("components");
+        let tok = root.join("tokenizer");
+        fs::create_dir_all(&tok).unwrap();
+        fs::write(tok.join("tekken.json"), b"{}").unwrap();
+        fs::write(tok.join("tokenizer.json"), b"{}").unwrap();
+        let model_file = root.join("model.strata");
+        fs::write(&model_file, b"stub").unwrap();
+        let platform = crate::component_engine::host_platform();
+        let entry = if cfg!(windows) {
+            "strata.exe"
+        } else {
+            "strata"
+        };
+        for (shape, id, arch) in [
+            ("nemochonk", "strata-nemochonk", "nemochonk"),
+            ("glimmer", "strata-glimmer", "muse-glimmer"),
+        ] {
+            let pkg = components
+                .join("shapes")
+                .join(shape)
+                .join("engine")
+                .join(format!("0.1.85-{platform}-cuda"));
+            fs::create_dir_all(&pkg).unwrap();
+            fs::write(pkg.join(entry), b"engine").unwrap();
+            fs::write(
+                pkg.join("engine-component.json"),
+                json!({
+                    "schema_version": 2,
+                    "id": id,
+                    "name": id,
+                    "shape": shape,
+                    "version": "0.1.85",
+                    "platform": platform,
+                    "backend": "cuda",
+                    "entrypoint": entry,
+                    "build_id": "fixture",
+                    "files": []
+                })
+                .to_string(),
+            )
+            .unwrap();
+            let cfg = json!({
+                "arch": arch,
+                "exe": format!("component:{id}"),
+                "cwd": root,
+                "tokenizer": tok,
+                "args": ["--model", model_file, "--max-context", "131072"]
+            });
+            crate::component_engine::with_components_dir(&components, || {
+                asset_check(&cfg, &root).unwrap();
+            });
+        }
     }
 
     #[test]

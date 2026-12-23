@@ -837,6 +837,16 @@ fn missing_modules_reason(choice: &PythonChoice) -> Option<String> {
     ))
 }
 
+/// Whether a run config uses the classic Qwen/BPE tokenizer layout (`vocab.json`, `merges.txt`,
+/// `token_type.json`). Non-BPE architectures such as NemoChonk (`arch: "nemochonk"`, tekken / HF
+/// `tokenizer.json`) and Meta Muse-Glimmer (`arch: "muse-glimmer"`) do not ship those files, so
+/// skip the BPE file check for them (#312). Extend this list when upstream adds other non-BPE
+/// architectures.
+pub(crate) fn requires_bpe_tokenizer_files(config: &Value) -> bool {
+    let arch = config.get("arch").and_then(Value::as_str).unwrap_or("");
+    !(arch.eq_ignore_ascii_case("nemochonk") || arch.eq_ignore_ascii_case("muse-glimmer"))
+}
+
 fn inspect_config(
     root: &Path,
     config: &Path,
@@ -935,9 +945,11 @@ fn inspect_config(
         }
     }
     if let Some(tokenizer) = value.get("tokenizer").and_then(Value::as_str) {
-        for name in ["vocab.json", "merges.txt", "token_type.json"] {
-            if !resolve(&cwd, tokenizer).join(name).is_file() {
-                fatal_reasons.push(format!("模型 tokenizer 缺少 {name}，请重新准备模型"));
+        if requires_bpe_tokenizer_files(&value) {
+            for name in ["vocab.json", "merges.txt", "token_type.json"] {
+                if !resolve(&cwd, tokenizer).join(name).is_file() {
+                    fatal_reasons.push(format!("模型 tokenizer 缺少 {name}，请重新准备模型"));
+                }
             }
         }
     } else {
@@ -5374,6 +5386,77 @@ mod tests {
         let reason = missing_modules_reason(&choice).unwrap();
         assert!(reason.contains("检测失败或超时"), "{reason}");
         assert!(!reason.contains("依赖缺失"), "{reason}");
+    }
+
+    #[test]
+    fn non_bpe_arch_skips_bpe_tokenizer_files_while_qwen_and_default_still_require_them() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = canonical_local(temp.path()).unwrap();
+        fs::create_dir_all(root.join("serve")).unwrap();
+        fs::write(root.join("setup.py"), b"# fixture").unwrap();
+        fs::write(root.join("serve/server.py"), b"# fixture").unwrap();
+        let engine = root.join("engine/strata.exe");
+        fs::create_dir_all(engine.parent().unwrap()).unwrap();
+        fs::write(&engine, b"engine").unwrap();
+        let model = root.join("model.strata");
+        fs::write(&model, b"weights").unwrap();
+        let tok = root.join("tokenizer");
+        fs::create_dir_all(&tok).unwrap();
+        // NemoChonk / non-BPE tokenizer folder has none of vocab.json / merges.txt / token_type.json.
+        fs::write(tok.join("tekken.json"), b"{}").unwrap();
+        fs::write(tok.join("tokenizer.json"), b"{}").unwrap();
+
+        let inspect_with_arch = |file: &str, arch: Option<&str>| {
+            let mut cfg = serde_json::json!({
+                "exe": engine,
+                "cwd": root,
+                "args": ["--model", &model],
+                "tokenizer": &tok,
+                "port": 18312
+            });
+            if let Some(arch) = arch {
+                cfg["arch"] = serde_json::json!(arch);
+            }
+            let path = root.join(file);
+            fs::write(&path, serde_json::to_vec(&cfg).unwrap()).unwrap();
+            inspect_config(
+                &root,
+                &path,
+                None,
+                None,
+                "test",
+                &mut PythonCache::default(),
+            )
+            .unwrap()
+        };
+
+        for (file, arch) in [
+            ("strata-nemochonk.json", "nemochonk"),
+            ("strata-glimmer.json", "muse-glimmer"),
+        ] {
+            let inspected = inspect_with_arch(file, Some(arch));
+            let reason = inspected.candidate.reason.unwrap_or_default();
+            for missing in ["vocab.json", "merges.txt", "token_type.json"] {
+                assert!(
+                    !reason.contains(missing),
+                    "{arch} should not require {missing}, got: {reason}"
+                );
+            }
+        }
+
+        for (file, arch) in [
+            ("strata-qwen4.json", Some("qwen4exp_q4_lite")),
+            ("strata-default.json", None),
+        ] {
+            let inspected = inspect_with_arch(file, arch);
+            let reason = inspected.candidate.reason.unwrap_or_default();
+            for missing in ["vocab.json", "merges.txt", "token_type.json"] {
+                assert!(
+                    reason.contains(missing),
+                    "{arch:?} should still require {missing}, got: {reason}"
+                );
+            }
+        }
     }
 
     #[test]
