@@ -50,6 +50,7 @@ mod quiet_crash_env;
 mod registry_handoff;
 pub mod request_capture;
 pub mod resource_assessment;
+pub mod runtime_reconcile;
 pub mod runtime_upgrade;
 pub mod service_sharing;
 pub mod setup_handoff;
@@ -228,6 +229,7 @@ impl RuntimeState {
     }
     fn finish_startup_recovery(self: &Arc<Self>) -> Result<(), String> {
         runtime_upgrade::recover(self)?;
+        runtime_reconcile::reconcile_active_on_startup(self);
         tuning::recover_pending_configs(self)?;
         setup_handoff::recover(self)?;
         // A broken observation DB must not prevent the local API from starting.
@@ -2020,8 +2022,9 @@ impl RuntimeState {
         }
         // Configuration/Python checks occur while the old model remains available.
         let preflight = self.clone();
-        let inspect = target.clone();
+        let target_id = target.id.clone();
         let target_plan = tokio::task::spawn_blocking(move || {
+            let inspect = runtime_reconcile::reconcile_profile_for_startup(&preflight, &target_id)?;
             prepare_startup(&inspect, &Mutex::new(HashMap::new()), &preflight.tasks)
         })
         .await
@@ -2196,6 +2199,8 @@ impl RuntimeState {
                     return Ok(());
                 }
             }
+            let startup_profile =
+                runtime_reconcile::reconcile_profile_for_startup(&state, &startup_profile.id)?;
             let original: ServiceProfile = {
                 let database = state.database.lock().map_err(|e| e.to_string())?;
                 let text: String = database
@@ -2213,20 +2218,24 @@ impl RuntimeState {
             plan.claim_runtime()?;
             // Engine upgrades can change the registered runtime while retaining
             // its original installation as the migration source. Reserve that
-            // source independently before touching its observed process.
-            let original_root = dunce::canonicalize(&original.install_dir).map_err(|error| {
-                diagnostics::io_error(&error, "无法核验原运行环境托管目录", "prepare")
-            })?;
-            let _original_runtime_lease = if original_root != plan.root {
-                Some(processes::acquire_runtime_lease(&original_root)?)
+            // source independently when it still exists on disk; a cleaned-up
+            // historical folder cannot host an external process.
+            let original_root = if Path::new(&original.install_dir).is_dir() {
+                Some(dunce::canonicalize(&original.install_dir).map_err(|error| {
+                    diagnostics::io_error(&error, "无法核验原运行环境托管目录", "prepare")
+                })?)
             } else {
                 None
+            };
+            let _original_runtime_lease = match &original_root {
+                Some(root) if *root != plan.root => Some(processes::acquire_runtime_lease(root)?),
+                _ => None,
             };
             let secret = http::key(&startup_profile.id)?;
             let external_candidates = external_candidates_for_profile(
                 &startup_profile,
                 Some(&plan.profile),
-                Some(&original),
+                original_root.as_ref().map(|_| &original),
             );
             if let Some((matched, instance)) = detect_external_candidates(&external_candidates)? {
                 // Import is the single migration boundary. A running original
@@ -2261,7 +2270,10 @@ impl RuntimeState {
                     "已有安装核验并安全迁移到独立后台；原配置和启动脚本保留",
                 );
             } else if discovery::has_running_installation(&plan.root)?
-                || discovery::has_running_installation(Path::new(&original.install_dir))?
+                || match original_root.as_deref() {
+                    Some(root) => discovery::has_running_installation(root)?,
+                    None => false,
+                }
             {
                 return Err(
                     "同一 Strata 目录有其他配置的实例正在运行；保留已有实例，未启动第二个模型"
@@ -2547,6 +2559,11 @@ async fn start_service(
     tokio::task::spawn_blocking(move || {
         let _operation = state.runtime_operations.lock().map_err(|e| e.to_string())?;
         runtime_upgrade::assert_available(&state)?;
+        let profile = if state.registered_profile(&profile.id).is_ok() {
+            runtime_reconcile::reconcile_profile_for_startup(&state, &profile.id)?
+        } else {
+            profile
+        };
         start_service_locked(&state, profile)
     })
     .await
@@ -3483,6 +3500,11 @@ async fn restart_service(
     tokio::task::spawn_blocking(move || {
         let _operation = state.runtime_operations.lock().map_err(|e| e.to_string())?;
         runtime_upgrade::assert_available(&state)?;
+        let profile = if state.registered_profile(&profile.id).is_ok() {
+            runtime_reconcile::reconcile_profile_for_startup(&state, &profile.id)?
+        } else {
+            profile
+        };
         external_management::assert_profile_manager_owned(&state, &profile)?;
         let secret = http::key(&profile.id)?;
         let plan = prepare_owned_restart(
@@ -3642,6 +3664,11 @@ async fn take_over_service(
     tokio::task::spawn_blocking(move || {
         let _operation = state.runtime_operations.lock().map_err(|e| e.to_string())?;
         runtime_upgrade::assert_available(&state)?;
+        let profile = if state.registered_profile(&profile.id).is_ok() {
+            runtime_reconcile::reconcile_profile_for_startup(&state, &profile.id)?
+        } else {
+            profile
+        };
         external_management::assert_profile_manager_owned(&state, &profile)?;
         assert_stopped(&state, &profile)?;
         let original = state
@@ -3650,23 +3677,24 @@ async fn take_over_service(
             .find(|item| item.id == profile.id);
         let mut plan = prepare_startup(&profile, &state.processes, &state.tasks)?;
         plan.claim_runtime()?;
-        let _original_runtime_lease = match &original {
-            Some(original) => {
-                let original_root =
-                    dunce::canonicalize(&original.install_dir).map_err(|error| {
-                        diagnostics::io_error(&error, "无法核验原运行环境托管目录", "prepare")
-                    })?;
-                if original_root != plan.root {
-                    Some(processes::acquire_runtime_lease(&original_root)?)
-                } else {
-                    None
-                }
+        let original_root = match &original {
+            Some(original) if Path::new(&original.install_dir).is_dir() => {
+                Some(dunce::canonicalize(&original.install_dir).map_err(|error| {
+                    diagnostics::io_error(&error, "无法核验原运行环境托管目录", "prepare")
+                })?)
             }
-            None => None,
+            _ => None,
+        };
+        let _original_runtime_lease = match &original_root {
+            Some(root) if *root != plan.root => Some(processes::acquire_runtime_lease(root)?),
+            _ => None,
         };
         let secret = http::key(&profile.id)?;
-        let candidates =
-            external_candidates_for_profile(&profile, Some(&plan.profile), original.as_ref());
+        let candidates = external_candidates_for_profile(
+            &profile,
+            Some(&plan.profile),
+            original_root.as_ref().and(original.as_ref()),
+        );
         let (matched, instance) =
             detect_external_candidates(&candidates)?.ok_or("没有可接管的本机Strata实例")?;
         tokio::runtime::Handle::current().block_on(inspect_idle_http(&state, &matched))?;

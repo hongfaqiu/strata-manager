@@ -26,6 +26,8 @@ const LAST_USED_KEY: &str = "runtimeLastUsedAt";
 /// Store key: { installDir: python } of runtimes used before, so a version no
 /// configuration references any more stays listed and switchable.
 const KNOWN_KEY: &str = "runtimeKnownInstallDirs";
+/// Store key: the runtime chosen in the Environment page (kept in sync on switches and reconciliation).
+pub(crate) const SELECTED_RUNTIME_KEY: &str = "strataSelectedRuntime";
 const TRASH_PREFIX: &str = ".strata-trash-";
 /// Shared data next to Manager runtimes; never a cleanup candidate.
 const SHARED_DATA: &str = "Strata-data";
@@ -184,6 +186,126 @@ fn known(state: &RuntimeState) -> HashMap<String, String> {
         .unwrap_or_default()
 }
 
+pub(crate) fn known_runtimes(state: &RuntimeState) -> HashMap<PathBuf, String> {
+    known(state)
+        .into_iter()
+        .map(|(dir, python)| (PathBuf::from(dir), python))
+        .filter(|(dir, _)| dir.is_dir())
+        .collect()
+}
+
+fn selected_runtime_dir(state: &RuntimeState) -> Option<PathBuf> {
+    crate::store_get(state, SELECTED_RUNTIME_KEY.into())
+        .ok()
+        .and_then(|value| value.as_str().map(str::trim).map(str::to_owned))
+        .filter(|value| !value.is_empty())
+        .and_then(|value| canonical(Path::new(&value)))
+}
+
+fn active_profile_dir(state: &RuntimeState, profiles: &[ServiceProfile]) -> Option<PathBuf> {
+    for key in ["activeLocalInstallation", "activeProfile"] {
+        if let Ok(value) = crate::store_get(state, key.into()) {
+            if let Some(dir) = value
+                .as_str()
+                .and_then(|id| profiles.iter().find(|p| p.id == id))
+                .and_then(|p| canonical(Path::new(&p.install_dir)))
+            {
+                return Some(dir);
+            }
+        }
+    }
+    None
+}
+
+fn referenced_install_dirs(
+    profiles: &[ServiceProfile],
+    selected: Option<&Path>,
+) -> HashSet<PathBuf> {
+    let mut dirs = HashSet::new();
+    for profile in profiles {
+        if let Some(dir) = canonical(Path::new(&profile.install_dir)) {
+            dirs.insert(dir);
+        }
+    }
+    if let Some(dir) = selected.and_then(canonical) {
+        dirs.insert(dir);
+    }
+    dirs
+}
+
+/// Keeps the runtime selected in the Environment page out of automatic and one-click cleanup.
+pub fn protect_selected_runtime(runtimes: &mut [InstalledRuntime], selected: Option<&Path>) {
+    let Some(selected) = selected.and_then(canonical) else {
+        return;
+    };
+    for runtime in runtimes.iter_mut() {
+        if canonical(Path::new(&runtime.install_dir)).as_deref() == Some(&selected) {
+            runtime.cleanup = false;
+        }
+    }
+}
+
+fn same_path_or_missing(raw: Option<&str>, source: &Path) -> bool {
+    let Some(raw) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return true;
+    };
+    let path = Path::new(raw);
+    match (canonical(path), canonical(source)) {
+        (Some(a), Some(b)) => a == b,
+        (None, _) => true,
+        _ => path == source,
+    }
+}
+
+fn sync_selected_and_automatic_after_switch(state: &RuntimeState, source: &Path, target: &Path) {
+    let target_canonical = canonical(target).unwrap_or_else(|| target.to_path_buf());
+    let target_str = target_canonical.to_string_lossy().to_string();
+    let current_selected = crate::store_get(state, SELECTED_RUNTIME_KEY.into()).ok();
+    if current_selected
+        .as_ref()
+        .is_some_and(|value| !value.is_null() && same_path_or_missing(value.as_str(), source))
+    {
+        let _ = crate::store_set(
+            state,
+            SELECTED_RUNTIME_KEY.into(),
+            Value::String(target_str.clone()),
+        );
+    }
+    if let Ok(mut status) = crate::store_get(state, "automaticRuntimeInstallation".into()) {
+        let should_update = status["result"]["installDir"]
+            .as_str()
+            .is_some_and(|dir| same_path_or_missing(Some(dir), source));
+        if should_update {
+            let python = release_zip::profiles(state, &target_canonical)
+                .ok()
+                .and_then(|profiles| {
+                    profiles
+                        .into_iter()
+                        .map(|p| p.python_path)
+                        .find(|p| !p.is_empty() && Path::new(p).is_file())
+                })
+                .or_else(|| {
+                    crate::launcher_env::own_candidates(&target_canonical)
+                        .into_iter()
+                        .map(|candidate| candidate.path)
+                        .find(|path| path.is_file())
+                        .map(|path| path.to_string_lossy().into_owned())
+                });
+            status["result"]["installDir"] = Value::String(target_str.clone());
+            if status["result"]["profile"].is_object() {
+                status["result"]["profile"]["installDir"] = Value::String(target_str.clone());
+            }
+            if let Some(python) = python {
+                status["result"]["pythonPath"] = Value::String(python.clone());
+                if status["result"]["profile"].is_object() {
+                    status["result"]["profile"]["pythonPath"] = Value::String(python);
+                }
+            }
+            let _ = crate::store_set(state, "automaticRuntimeInstallation".into(), status);
+        }
+    }
+}
+
 /// Remembers a runtime and the Python its configurations use, before a switch
 /// moves those configurations away from it.
 pub(super) fn remember(state: &RuntimeState, dir: &Path) {
@@ -297,7 +419,11 @@ pub fn plan_cleanup(runtimes: &mut [InstalledRuntime], previous: Option<&Path>) 
     }
 }
 
-fn leftovers(state: &RuntimeState, roots: &[PathBuf]) -> Vec<RuntimeLeftover> {
+fn leftovers(
+    state: &RuntimeState,
+    roots: &[PathBuf],
+    protected_dirs: &HashSet<PathBuf>,
+) -> Vec<RuntimeLeftover> {
     let mut found = Vec::new();
     let mut push = |path: PathBuf, kind: &str| {
         found.push(RuntimeLeftover {
@@ -319,6 +445,7 @@ fn leftovers(state: &RuntimeState, roots: &[PathBuf]) -> Vec<RuntimeLeftover> {
                 push(path, "trash");
             } else if name.starts_with("release-")
                 && !(path.join("setup.py").is_file() && path.join("serve/server.py").is_file())
+                && !canonical(&path).is_some_and(|dir| protected_dirs.contains(&dir))
             {
                 push(path, "failedInstall");
             }
@@ -398,11 +525,8 @@ pub fn inventory(state: &RuntimeState) -> Result<RuntimeInventory, String> {
         crate::storage_location::custom_engine_root(state)?.map(|root| root.join("runtimes")),
         &remembered,
     );
-    let active = crate::store_get(state, "activeLocalInstallation".into())?;
-    let current_dir = active
-        .as_str()
-        .and_then(|id| profiles.iter().find(|p| p.id == id))
-        .and_then(|p| canonical(Path::new(&p.install_dir)));
+    let current_dir = active_profile_dir(state, &profiles);
+    let selected_dir = selected_runtime_dir(state);
     let running = running_dirs(state)?;
     let switching = switching_target(state);
     let used = last_used(state);
@@ -415,8 +539,7 @@ pub fn inventory(state: &RuntimeState) -> Result<RuntimeInventory, String> {
         if !seen.insert(dir.clone()) {
             continue;
         }
-        let references = release_zip::profiles(state, &dir)
-            .unwrap_or_default()
+        let references = release_zip::profiles_for_root(profiles.clone(), &dir)
             .into_iter()
             .map(|p| RuntimeReference {
                 id: p.id,
@@ -444,6 +567,8 @@ pub fn inventory(state: &RuntimeState) -> Result<RuntimeInventory, String> {
     }
     let previous = crate::store_get(state, PREVIOUS_KEY.into())?;
     plan_cleanup(&mut runtimes, previous.as_str().map(Path::new));
+    protect_selected_runtime(&mut runtimes, selected_dir.as_deref());
+    let protected_dirs = referenced_install_dirs(&profiles, selected_dir.as_deref());
     let busy = running_task(state)?;
     Ok(RuntimeInventory {
         runtimes,
@@ -451,7 +576,7 @@ pub fn inventory(state: &RuntimeState) -> Result<RuntimeInventory, String> {
         leftovers: if busy {
             vec![]
         } else {
-            leftovers(state, &roots)
+            leftovers(state, &roots, &protected_dirs)
         },
         auto_cleanup: auto_cleanup_enabled(state),
         busy,
@@ -609,11 +734,22 @@ pub fn delete(
     let inventory = inventory(state)?;
     let runtime = find(&inventory, &install_dir).ok_or("没有找到这个已安装版本，请刷新后重试")?;
     check_deletable(runtime, &remove_profiles)?;
+    let removed_dir = canonical(Path::new(&runtime.install_dir));
+    let was_selected = removed_dir.is_some() && selected_runtime_dir(state) == removed_dir;
     let freed = trash_and_remove(Path::new(&runtime.install_dir));
     // The folder is gone once the rename succeeded; drop the registrations too.
     if !matches!(&freed, Err(e) if e.starts_with("无法删除")) {
         forget(state, Path::new(&runtime.install_dir));
         remove_registrations(state, &remove_profiles)?;
+        if was_selected {
+            let replacement = state
+                .registered_profiles()
+                .ok()
+                .and_then(|profiles| active_profile_dir(state, &profiles))
+                .map(|dir| Value::String(dir.to_string_lossy().into_owned()))
+                .unwrap_or(Value::Null);
+            let _ = crate::store_set(state, SELECTED_RUNTIME_KEY.into(), replacement);
+        }
         installation::invalidate_discovery(state.data_dir());
     }
     freed
@@ -635,10 +771,16 @@ pub fn cleanup(state: &RuntimeState, paths: Vec<String>) -> Result<RuntimeCleanu
     let _operation = state.runtime_operations.lock().map_err(|e| e.to_string())?;
     assert_idle(state)?;
     let inventory = inventory(state)?;
+    let profiles = state.registered_profiles()?;
+    let selected_dir = selected_runtime_dir(state);
+    let protected_dirs = referenced_install_dirs(&profiles, selected_dir.as_deref());
     let mut result = RuntimeCleanupResult::default();
     for path in paths {
         let outcome = if let Some(runtime) = find(&inventory, &path) {
-            if runtime.cleanup {
+            if runtime.cleanup
+                && canonical(Path::new(&runtime.install_dir))
+                    .is_none_or(|dir| selected_dir.as_deref() != Some(dir.as_path()))
+            {
                 let removed = check_deletable(runtime, &[])
                     .and_then(|()| trash_and_remove(Path::new(&runtime.install_dir)));
                 if removed.is_ok() {
@@ -649,7 +791,7 @@ pub fn cleanup(state: &RuntimeState, paths: Vec<String>) -> Result<RuntimeCleanu
                 Err(runtime
                     .protected_reason
                     .clone()
-                    .unwrap_or_else(|| "保留为可回退版本或被配置引用".into()))
+                    .unwrap_or_else(|| "保留为可回退版本、当前所选或被配置引用".into()))
             }
         } else if let Some(leftover) = canonical(Path::new(&path)).and_then(|wanted| {
             inventory
@@ -657,7 +799,14 @@ pub fn cleanup(state: &RuntimeState, paths: Vec<String>) -> Result<RuntimeCleanu
                 .iter()
                 .find(|l| canonical(Path::new(&l.path)).as_deref() == Some(&wanted))
         }) {
-            delete_leftover(Path::new(&leftover.path))
+            if leftover.kind == "failedInstall"
+                && canonical(Path::new(&leftover.path))
+                    .is_some_and(|dir| protected_dirs.contains(&dir))
+            {
+                Err("目录仍被已登记配置或当前所选运行环境引用，未删除".into())
+            } else {
+                delete_leftover(Path::new(&leftover.path))
+            }
         } else {
             Err("不在可清理列表中".into())
         };
@@ -674,13 +823,15 @@ pub fn cleanup(state: &RuntimeState, paths: Vec<String>) -> Result<RuntimeCleanu
 }
 
 /// After a successful update or switch: remembers the version switched away
-/// from, and (when enabled) deletes older Manager versions, keeping current + 1.
-pub(super) fn after_switch(state: &RuntimeState, task_id: &str, source: &Path) {
+/// from, updates selected/automatic runtime bindings, and (when enabled) deletes
+/// older Manager versions, keeping current + 1.
+pub(super) fn after_switch(state: &RuntimeState, task_id: &str, source: &Path, target: &Path) {
     let key = source.to_string_lossy().to_string();
     let mut used = last_used(state);
     used.insert(key.clone(), now());
     let _ = crate::store_set(state, LAST_USED_KEY.into(), json!(used));
     let _ = crate::store_set(state, PREVIOUS_KEY.into(), Value::String(key));
+    sync_selected_and_automatic_after_switch(state, source, target);
     installation::invalidate_discovery(state.data_dir());
     if !auto_cleanup_enabled(state) {
         return;
@@ -804,7 +955,7 @@ pub fn start_switch(
         drop(guard);
         let result = match result {
             Ok(summary) => {
-                after_switch(&state, &id, &source);
+                after_switch(&state, &id, &source, &switch.root);
                 Ok(format!(
                     "已切换到 v{label}（{summary}）；原版本 {} 保留，可随时切换回去",
                     source.display()
@@ -996,7 +1147,7 @@ mod tests {
         fs::create_dir_all(runtimes.join(SHARED_DATA).join("models")).unwrap();
         fs::create_dir_all(runtimes.join("release-broken")).unwrap();
         fs::create_dir_all(runtimes.join(".strata-trash-x")).unwrap();
-        let kinds: Vec<_> = leftovers(&state, &roots)
+        let kinds: Vec<_> = leftovers(&state, &roots, &HashSet::new())
             .into_iter()
             .map(|l| {
                 (
@@ -1120,5 +1271,109 @@ mod tests {
         let missing = temp.path().join("gone");
         let error = trash_and_remove(&missing).unwrap_err();
         assert!(error.contains("未做任何修改"), "{error}");
+    }
+
+    #[test]
+    fn damaged_release_folder_referenced_by_profile_or_selected_runtime_is_never_cleaned() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = canonical(temp.path()).unwrap();
+        let state = RuntimeState::open(base.join("data")).unwrap();
+        let runtimes = installation::owned_directory(state.data_dir(), &["runtimes"]).unwrap();
+        // Simulate a damaged release-* directory (missing setup.py/serve/server.py)
+        // that is still referenced by a registered profile and another referenced by strataSelectedRuntime.
+        let referenced_damaged = runtimes.join("release-referenced-damaged");
+        let selected_damaged = runtimes.join("release-selected-damaged");
+        let orphan_damaged = runtimes.join("release-orphan-damaged");
+        for dir in [&referenced_damaged, &selected_damaged, &orphan_damaged] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        register(&state, "active", &referenced_damaged);
+        crate::store_set(&state, "activeLocalInstallation".into(), json!("active")).unwrap();
+        crate::store_set(
+            &state,
+            SELECTED_RUNTIME_KEY.into(),
+            json!(selected_damaged.to_string_lossy()),
+        )
+        .unwrap();
+
+        let inv = inventory(&state).unwrap();
+        let leftover_paths: Vec<PathBuf> = inv
+            .leftovers
+            .iter()
+            .filter_map(|l| canonical(Path::new(&l.path)))
+            .collect();
+        assert!(!leftover_paths.contains(&canonical(&referenced_damaged).unwrap()));
+        assert!(!leftover_paths.contains(&canonical(&selected_damaged).unwrap()));
+        assert!(leftover_paths.contains(&canonical(&orphan_damaged).unwrap()));
+
+        let res = cleanup(
+            &state,
+            vec![
+                referenced_damaged.to_string_lossy().into(),
+                selected_damaged.to_string_lossy().into(),
+                orphan_damaged.to_string_lossy().into(),
+            ],
+        )
+        .unwrap();
+        assert!(referenced_damaged.is_dir());
+        assert!(selected_damaged.is_dir());
+        assert!(!orphan_damaged.exists());
+        assert_eq!(res.removed.len(), 1);
+        assert_eq!(res.skipped.len(), 2);
+    }
+
+    #[test]
+    fn selected_runtime_is_protected_from_cleanup_and_synced_by_after_switch() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = canonical(temp.path()).unwrap();
+        let state = RuntimeState::open(base.join("data")).unwrap();
+        let runtimes = installation::owned_directory(state.data_dir(), &["runtimes"]).unwrap();
+        let current = runtimes.join("release-current");
+        let rollback = runtimes.join("release-rollback");
+        let selected_old = runtimes.join("release-selected-old");
+        install(&current, "0.2.38");
+        install(&rollback, "0.2.37");
+        install(&selected_old, "0.2.30");
+        register(&state, "cur", &current);
+        crate::store_set(&state, "activeLocalInstallation".into(), json!("cur")).unwrap();
+        crate::store_set(
+            &state,
+            SELECTED_RUNTIME_KEY.into(),
+            json!(selected_old.to_string_lossy()),
+        )
+        .unwrap();
+
+        // While selected_old is recorded as strataSelectedRuntime, cleanup must not select or delete it.
+        assert!(!entry(&state, &selected_old).cleanup);
+        let res = cleanup(&state, vec![selected_old.to_string_lossy().into()]).unwrap();
+        assert!(res.removed.is_empty());
+        assert_eq!(res.skipped.len(), 1);
+        assert!(selected_old.is_dir());
+
+        // Switching away from selected_old to current syncs strataSelectedRuntime and automaticRuntimeInstallation.
+        crate::store_set(
+            &state,
+            "automaticRuntimeInstallation".into(),
+            json!({
+                "taskId": "old-task",
+                "result": {
+                    "installDir": selected_old.to_string_lossy(),
+                    "pythonPath": "",
+                    "profile": { "installDir": selected_old.to_string_lossy(), "pythonPath": "" }
+                }
+            }),
+        )
+        .unwrap();
+        crate::store_set(&state, AUTO_CLEANUP_KEY.into(), json!(false)).unwrap();
+        after_switch(&state, "switch-task", &selected_old, &current);
+        assert_eq!(
+            crate::store_get(&state, SELECTED_RUNTIME_KEY.into()).unwrap(),
+            json!(canonical(&current).unwrap().to_string_lossy())
+        );
+        let auto = crate::store_get(&state, "automaticRuntimeInstallation".into()).unwrap();
+        assert_eq!(
+            auto["result"]["installDir"],
+            json!(canonical(&current).unwrap().to_string_lossy())
+        );
     }
 }
