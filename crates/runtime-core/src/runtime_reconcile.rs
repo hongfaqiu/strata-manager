@@ -161,18 +161,17 @@ fn reconcile_original_fields(
 ) -> bool {
     let mut changed = false;
     let orig_dir = Path::new(&original.install_dir);
-    if !orig_dir.is_dir() || same_path(orig_dir, old_dir) {
-        if original.install_dir != new_dir {
-            original.install_dir = new_dir.to_owned();
-            changed = true;
-        }
+    if (!orig_dir.is_dir() || same_path(orig_dir, old_dir)) && original.install_dir != new_dir {
+        original.install_dir = new_dir.to_owned();
+        changed = true;
     }
     let orig_py = Path::new(original.python_path.trim());
-    if original.python_path.trim().is_empty() || !orig_py.is_file() || is_inside(orig_py, old_dir) {
-        if !new_python.is_empty() && original.python_path != new_python {
-            original.python_path = new_python.to_owned();
-            changed = true;
-        }
+    if (original.python_path.trim().is_empty() || !orig_py.is_file() || is_inside(orig_py, old_dir))
+        && !new_python.is_empty()
+        && original.python_path != new_python
+    {
+        original.python_path = new_python.to_owned();
+        changed = true;
     }
     if !original.config_path.trim().is_empty()
         && !Path::new(&original.config_path).is_file()
@@ -694,8 +693,8 @@ mod tests {
             Some(old_dir.to_string_lossy().as_ref())
         );
         assert_eq!(
-            report.rebound_to.as_deref(),
-            Some(current_dir.to_string_lossy().as_ref())
+            report.rebound_to.as_deref().map(PathBuf::from).as_deref(),
+            Some(current_dir.as_path())
         );
         assert_eq!(PathBuf::from(&report.profile.install_dir), current_dir);
         assert_eq!(PathBuf::from(&report.profile.python_path), current_py);
@@ -709,7 +708,7 @@ mod tests {
         // strataSelectedRuntime is also updated.
         let selected =
             crate::store_get(&state, installed_runtimes::SELECTED_RUNTIME_KEY.into()).unwrap();
-        assert_eq!(selected, json!(current_dir.to_string_lossy()));
+        assert_eq!(PathBuf::from(selected.as_str().unwrap()), current_dir);
         // Clear bilingual log entry was recorded.
         let logs = state.logs.lock().unwrap();
         let entries = logs.get("p1").unwrap();
@@ -943,6 +942,6 @@ mod tests {
         assert_eq!(PathBuf::from(&saved_profile.python_path), current_py);
         let selected =
             crate::store_get(&state, installed_runtimes::SELECTED_RUNTIME_KEY.into()).unwrap();
-        assert_eq!(selected, json!(current.to_string_lossy()));
+        assert_eq!(PathBuf::from(selected.as_str().unwrap()), current);
     }
 }
