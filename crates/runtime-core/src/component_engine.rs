@@ -25,8 +25,15 @@ const COMPONENT_ID: &str = "strata-engine";
 pub const SHAPE_Q4_LITE_ID: &str = "strata-q4-lite";
 pub const SHAPE_Q4_LITE_NAME: &str = "q4_lite";
 /// Upstream shape engine directories probed during runtime discovery (`qwen4` -> `q4_lite`,
-/// `ling32` -> `ling32`, `nemochonk` -> `nemochonk`, `glimmer` -> `glimmer`).
-pub const KNOWN_SHAPES: &[&str] = &[SHAPE_Q4_LITE_NAME, "ling32", "nemochonk", "glimmer"];
+/// `ling32` -> `ling32`, `nemochonk` -> `nemochonk`, `glimmer` -> `glimmer`,
+/// `deepseek41` -> `dsv41`).
+pub const KNOWN_SHAPES: &[&str] = &[
+    SHAPE_Q4_LITE_NAME,
+    "ling32",
+    "nemochonk",
+    "glimmer",
+    "dsv41",
+];
 const MANIFEST: &str = "engine-component.json";
 const MAX_PACKAGES: usize = 64;
 const MAX_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
@@ -1893,6 +1900,7 @@ mod tests {
             ),
             ("glimmer", "strata-glimmer", "strata-glimmer", "0.1.86"),
             ("ling32", "strata-ling32", "strata-ling32", "0.1.73"),
+            ("dsv41", "strata-dsv41", "strata-dsv41", "0.1.87"),
         ] {
             let entry_win = "strata.exe";
             let prog_win = format!("{program}.exe");
