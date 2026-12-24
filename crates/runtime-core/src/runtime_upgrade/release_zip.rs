@@ -451,11 +451,21 @@ fn start(
         return Err(error);
     }
     if new_install {
-        if let Err(error) = crate::store_set(
-            &state,
-            "automaticRuntimeInstallation".into(),
-            json!({"taskId":status.id}),
-        ) {
+        // Keep any existing valid installation result so a failed or cancelled
+        // retry never erases the last known-good automaticRuntimeInstallation.
+        let mut status_value = crate::store_get(&state, "automaticRuntimeInstallation".into())
+            .ok()
+            .filter(|value| {
+                value.is_object()
+                    && value["result"]["installDir"]
+                        .as_str()
+                        .is_some_and(|dir| Path::new(dir).is_dir())
+            })
+            .unwrap_or_else(|| json!({}));
+        status_value["taskId"] = json!(status.id);
+        if let Err(error) =
+            crate::store_set(&state, "automaticRuntimeInstallation".into(), status_value)
+        {
             processes::abandon_unstarted_task(
                 &state.database,
                 &mut tasks,
@@ -577,7 +587,7 @@ async fn independent(state: Arc<RuntimeState>, j: &mut Journal) -> Result<String
     super::installed_runtimes::remember(&state, &source);
     match super::runtime_switch::switch_profiles(state.clone(), &j.task_id, &source, &target).await {
         Ok(summary) => {
-            super::installed_runtimes::after_switch(&state, &j.task_id, &source);
+            super::installed_runtimes::after_switch(&state, &j.task_id, &source, &root);
             Ok(format!(
                 "已切换到新的独立运行环境 {}（{summary}）；原运行环境 {} 保留，可在「已安装版本」中切换回去",
                 root.display(),
@@ -2424,6 +2434,29 @@ fn rollback_registry(state: &RuntimeState, j: &Journal) -> Result<(), String> {
             {
                 return Ok(());
             }
+            // Never revert a profile back to a removed runtime folder when its
+            // current binding still points at a valid runtime on disk.
+            let old_dir = Path::new(&migration.old.install_dir);
+            let current_dir = Path::new(&current.install_dir);
+            let old_valid =
+                old_dir.join("setup.py").is_file() && old_dir.join("serve/server.py").is_file();
+            let current_valid = current_dir.join("setup.py").is_file()
+                && current_dir.join("serve/server.py").is_file();
+            if !old_valid && current_valid {
+                processes::log(
+                    &state.logs,
+                    &j.task_id,
+                    "warn",
+                    format!(
+                        "回滚跳过已不存在的原运行环境目录 {}，保留当前有效绑定 {} / Skipped rolling back to missing runtime directory {}; kept valid binding {}",
+                        old_dir.display(),
+                        current_dir.display(),
+                        old_dir.display(),
+                        current_dir.display()
+                    ),
+                );
+                return Ok(());
+            }
             super::registry_replace(state, &migration.new, &migration.old)
         })();
         if let Err(error) = result {
@@ -2934,10 +2967,13 @@ async fn execute(state: Arc<RuntimeState>, j: &mut Journal) -> Result<String, St
         return Err(INDEPENDENT_RUNTIME.into());
     }
     for profile in &associated {
-        if !requirements_compatible(
-            &normalized_requirements(&Path::new(&profile.install_dir).join("requirements.txt"))?,
-            &release_requirements,
-        ) {
+        let profile_requirements = Path::new(&profile.install_dir).join("requirements.txt");
+        if profile_requirements.is_file()
+            && !requirements_compatible(
+                &normalized_requirements(&profile_requirements)?,
+                &release_requirements,
+            )
+        {
             return Err(INDEPENDENT_RUNTIME.into());
         }
         let mut target = profile.clone();
@@ -2948,6 +2984,15 @@ async fn execute(state: Arc<RuntimeState>, j: &mut Journal) -> Result<String, St
                 .join(&profile.python_path)
                 .to_string_lossy()
                 .into();
+        }
+        if !target.python_path.is_empty() && !Path::new(&target.python_path).is_file() {
+            if let Some(own_python) = crate::launcher_env::own_candidates(&j.install_dir)
+                .into_iter()
+                .map(|candidate| candidate.path)
+                .find(|path| path.is_file())
+            {
+                target.python_path = own_python.to_string_lossy().into();
+            }
         }
         j.migrations.push(Migration {
             old: profile.clone(),
@@ -5242,5 +5287,84 @@ mod tests {
         crate::component_engine::with_components_dir(&components, || {
             assert!(profiles(&state, &canonical_components).unwrap().is_empty());
         });
+    }
+
+    #[test]
+    fn rollback_registry_does_not_rebind_profile_to_removed_runtime_directory() {
+        let temp = tempfile::tempdir().unwrap();
+        let base = dunce::canonicalize(temp.path()).unwrap();
+        let state = RuntimeState::open(base.join("data")).unwrap();
+        let removed_old = base.join("runtimes/release-removed");
+        let valid_new = base.join("runtimes/release-valid");
+        fs::create_dir_all(valid_new.join("serve")).unwrap();
+        fs::write(valid_new.join("setup.py"), "#").unwrap();
+        fs::write(valid_new.join("serve/server.py"), "#").unwrap();
+
+        let cfg = base.join("data/imports/p1/config.json");
+        fs::create_dir_all(cfg.parent().unwrap()).unwrap();
+        fs::write(
+            &cfg,
+            json!({ "exe": "engine/strata", "args": [] }).to_string(),
+        )
+        .unwrap();
+
+        let old_profile = ServiceProfile {
+            id: "p1".into(),
+            name: "Model".into(),
+            base_url: "http://127.0.0.1:18081".into(),
+            install_dir: removed_old.to_string_lossy().into(),
+            python_path: removed_old
+                .join(".venv/bin/python")
+                .to_string_lossy()
+                .into(),
+            config_path: cfg.to_string_lossy().into(),
+            managed: true,
+        };
+        let mut new_profile = old_profile.clone();
+        new_profile.install_dir = valid_new.to_string_lossy().into();
+        new_profile.python_path = valid_new.join(".venv/bin/python").to_string_lossy().into();
+
+        state
+            .database
+            .lock()
+            .unwrap()
+            .execute(
+                "INSERT INTO local_installations(id,profile,original_profile,imported_at) VALUES(?1,?2,?3,0)",
+                params![
+                    new_profile.id,
+                    serde_json::to_string(&new_profile).unwrap(),
+                    serde_json::to_string(&old_profile).unwrap(),
+                ],
+            )
+            .unwrap();
+
+        let journal = Journal {
+            task_id: uuid::Uuid::new_v4().to_string(),
+            install_dir: valid_new.clone(),
+            phase: "rollingBack".into(),
+            new_install: false,
+            asset_name: None,
+            requested_asset_name: None,
+            requested_stop_current_service: false,
+            download: RuntimeZipDownloadOptions::default(),
+            local_source_archive_path: None,
+            version: None,
+            revision: None,
+            changes: vec![],
+            running: vec![],
+            migrations: vec![Migration {
+                old: old_profile.clone(),
+                new: new_profile.clone(),
+                config_sha256: installation::file_hash(&cfg).unwrap(),
+            }],
+            independent_from: None,
+            prepared_python: None,
+            error: None,
+            updated_at: now(),
+        };
+
+        rollback_registry(&state, &journal).unwrap();
+        let after = state.registered_profile("p1").unwrap();
+        assert_eq!(PathBuf::from(&after.install_dir), valid_new);
     }
 }

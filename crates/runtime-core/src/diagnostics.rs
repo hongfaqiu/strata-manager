@@ -419,7 +419,9 @@ pub fn build(
     });
     let (mut category, mut confidence) = match code.as_str() {
         "STARTUP_PORT_IN_USE" => (StartupCategory::Port, StartupConfidence::Confirmed),
-        "STARTUP_FILE_MISSING" => (StartupCategory::Files, StartupConfidence::Confirmed),
+        "STARTUP_FILE_MISSING" | "STARTUP_RUNTIME_MISSING" => {
+            (StartupCategory::Files, StartupConfidence::Confirmed)
+        }
         "STARTUP_CONFIG_INVALID"
         | "STARTUP_CONFIG_INCOMPATIBLE"
         | "STARTUP_EXTERNAL_CONFIG_MISMATCH"
